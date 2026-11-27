@@ -42,6 +42,7 @@
       <div class="grid g-home">
         <div class="card timer-card" data-timer></div>
         <div class="card" id="homeWeek"></div>
+        <div class="card span-2" id="homeRdv"></div>
         <div class="card list-card" id="homeToday"></div>
         <div class="card list-card" id="homeFollow"></div>
         <div class="card span-2" id="homeProjects"></div>
@@ -142,6 +143,10 @@
         </div>
         <h4>Jours travaillés</h4>
         <div class="day-pick" id="dayPick"></div>
+        <h4>Interventions du jour (fichier Avancement)</h4>
+        <p class="hint">Affiche sur l'accueil les RDV du jour et du prochain jour travaillé, lus dans le tableau CALENDRIER de ton fichier (le fichier n'est jamais modifié). Laisse vide pour désactiver.</p>
+        <div class="f-row one"><label>Chemin du fichier<input name="rdv_path" placeholder="\\serveur\partage\Informatique\Avancement.xlsm"></label></div>
+        <div class="f-row one"><label>Nom de la feuille qui contient le tableau CALENDRIER<input name="rdv_sheet" placeholder="Avancement"></label></div>
         <div class="f-actions"><button class="btn primary" type="submit">Enregistrer</button></div>
       </form>
 

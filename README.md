@@ -35,6 +35,13 @@ du fichier, le nom de la feuille et la cellule de chaque compteur (ex. `B4`), pu
 Le fichier n'est jamais modifié et peut rester ouvert par un collègue : Bureau lit une copie temporaire.
 Ce sont les valeurs telles qu'enregistrées par Excel lors de la dernière sauvegarde du classeur.
 
+## Interventions du jour (tableau CALENDRIER du fichier Avancement)
+Dans Paramètres > « Interventions du jour », indique le chemin du fichier Avancement et le nom de la feuille qui contient
+le tableau CALENDRIER. L'accueil affiche alors les RDV d'aujourd'hui et du prochain jour travaillé (le lundi si on est vendredi).
+Bureau repère tout seul l'en-tête (colonnes « DATE » et « Heures ») ; le fichier n'est jamais modifié.
+La liste se met à jour à l'ouverture de l'accueil, toutes les 5 minutes, et avec le bouton de relecture.
+Elle reflète la dernière sauvegarde du classeur par Excel.
+
 ## Sauvegardes
 Une copie de la base est faite chaque jour dans `data\backups` (les 14 dernières sont gardées),
 et à la demande depuis Paramètres. Pour restaurer : arrête le serveur, remplace `data\bureau.db` par la sauvegarde.

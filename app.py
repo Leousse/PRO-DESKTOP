@@ -26,12 +26,12 @@ import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -207,6 +207,8 @@ def public_settings(con):
         "daily_target": float(get_setting(con, "daily_target")),
         "schedule": json.loads(get_setting(con, "schedule")),
         "work_days": json.loads(get_setting(con, "work_days")),
+        "rdv_path": get_setting(con, "rdv_path") or "",
+        "rdv_sheet": get_setting(con, "rdv_sheet") or "",
     }
 
 
@@ -344,6 +346,9 @@ def clean_settings(body):
                     or rng[0] >= rng[1]):
                 raise ApiError(400, "Plage horaire invalide dans la journée type")
         out["schedule"] = json.dumps(sch)
+    for key in ("rdv_path", "rdv_sheet"):
+        if key in body:
+            out[key] = text(body[key], 500).strip('"')
     if "work_days" in body:
         wd = body["work_days"]
         if not isinstance(wd, list) or not all(isinstance(x, int) and 1 <= x <= 7 for x in wd):
@@ -563,6 +568,177 @@ def read_excel_cells(path, sheet, cells):
         except ValueError:
             raise ApiError(400, f"La cellule {ref} ne contient pas un nombre (« {raw} »)")
     return out
+
+
+# --------------------------------------------------------------------------- RDV (tableau CALENDRIER du fichier Avancement)
+def col_index(letters):
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def norm(v):
+    """Minuscules, sans accents ni ponctuation : 'Nom de PC ' -> 'nomdepc'."""
+    import unicodedata
+    s = unicodedata.normalize("NFD", str(v or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def excel_date(v):
+    """Numero de serie Excel, ou texte jj/mm/aaaa, vers une date ISO."""
+    if v in (None, ""):
+        return None
+    try:
+        f = float(v)
+        if 20000 < f < 80000:
+            return (date(1899, 12, 30) + timedelta(days=int(f))).isoformat()
+        return None
+    except (TypeError, ValueError):
+        pass
+    m = re.match(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})", str(v))
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            return date(y + 2000 if y < 100 else y, mo, d).isoformat()
+        except ValueError:
+            return None
+    m = re.match(r"^\s*(\d{4})-(\d{2})-(\d{2})", str(v))
+    return m.group(0).strip() if m else None
+
+
+def excel_time(v):
+    """Fraction de jour Excel, ou texte '9h30' / '09:30', vers 'HH:MM' (sinon le texte tel quel)."""
+    if v in (None, ""):
+        return ""
+    try:
+        f = float(v)
+        if 0 <= f < 1:
+            mins = round(f * 1440)
+            return f"{mins // 60:02d}:{mins % 60:02d}"
+    except (TypeError, ValueError):
+        pass
+    t = str(v).strip()
+    m = re.match(r"^(\d{1,2})\s*[h:H]\s*(\d{2})?", t)
+    return f"{int(m.group(1)):02d}:{m.group(2) or '00'}" if m else t
+
+
+def load_sheet_rows(path, sheet):
+    """Retourne {numero_de_ligne: {numero_de_colonne: valeur}} d'une feuille, sur une copie temporaire du fichier."""
+    src = Path(path)
+    if not src.is_file():
+        raise ApiError(400, f"Fichier introuvable : {path}")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "copie.zip"
+        try:
+            shutil.copyfile(src, tmp)
+        except PermissionError:
+            raise ApiError(423, "Fichier verrouillé, réessaie dans un instant")
+        try:
+            z = zipfile.ZipFile(tmp)
+        except zipfile.BadZipFile:
+            raise ApiError(400, "Ce fichier n'est pas un classeur .xlsx/.xlsm")
+        with z:
+            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            sheets = wb.find("m:sheets", XNS)
+            names = [x.get("name") for x in sheets]
+            rid = next((x.get(R_ID) for x in sheets if x.get("name") == sheet), None)
+            if not rid:
+                raise ApiError(400, f"Feuille « {sheet} » introuvable. Feuilles : {', '.join(names)}")
+            rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            target = next(r.get("Target") for r in rels if r.get("Id") == rid).lstrip("/")
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                shared = ["".join(t.text or "" for t in si.iter(M_T)) for si in root.findall("m:si", XNS)]
+            rows = {}
+            with z.open(target) as fh:
+                for _, c in ET.iterparse(fh):
+                    if c.tag != M_C:
+                        continue
+                    m = re.match(r"^([A-Z]+)(\d+)$", c.get("r") or "")
+                    if m:
+                        t, v = c.get("t"), c.find("m:v", XNS)
+                        if t == "s" and v is not None:
+                            val = shared[int(v.text)]
+                        elif t == "inlineStr":
+                            val = "".join(x.text or "" for x in c.iter(M_T))
+                        else:
+                            val = v.text if v is not None else None
+                        if val not in (None, ""):
+                            rows.setdefault(int(m.group(2)), {})[col_index(m.group(1))] = val
+                    c.clear()
+    return rows
+
+
+RDV_FIELDS = {"date": "date", "heures": "time", "heure": "time", "nomdepc": "pc", "pc": "pc",
+              "personne": "person", "personnes": "person", "service": "service", "type": "type",
+              "technicien": "tech", "statut": "status"}
+_RDV_CACHE = {}
+
+
+def read_calendar(path, sheet):
+    """Lit le tableau CALENDRIER : repere l'en-tete (colonnes DATE + Heures) puis lit les lignes en dessous."""
+    st = Path(path).stat() if Path(path).is_file() else None
+    key = (path, sheet, st.st_mtime_ns if st else 0, st.st_size if st else 0)
+    if key in _RDV_CACHE:
+        return _RDV_CACHE[key]
+    rows = load_sheet_rows(path, sheet)
+    header_row, cols = None, {}
+    for r in sorted(rows):
+        found = {}
+        for c, v in rows[r].items():
+            f = RDV_FIELDS.get(norm(v))
+            if f and f not in found.values():
+                found[c] = f
+        if "date" in found.values() and "time" in found.values():
+            header_row, cols = r, found
+            break
+    if header_row is None:
+        raise ApiError(400, "Tableau CALENDRIER introuvable : je cherche une ligne d'en-têtes avec « DATE » et « Heures » "
+                            f"dans la feuille « {sheet} ».")
+    items = []
+    for r in sorted(x for x in rows if x > header_row):
+        rec = {f: rows[r].get(c) for c, f in cols.items()}
+        day = excel_date(rec.get("date"))
+        if not day:
+            continue
+        items.append({
+            "date": day, "time": excel_time(rec.get("time")),
+            "pc": str(rec.get("pc") or "").strip(), "person": str(rec.get("person") or "").strip(),
+            "service": str(rec.get("service") or "").strip(), "type": str(rec.get("type") or "").strip(),
+            "tech": str(rec.get("tech") or "").strip(), "status": str(rec.get("status") or "").strip(),
+        })
+    items.sort(key=lambda i: (i["date"], i["time"]))
+    _RDV_CACHE.clear()
+    _RDV_CACHE[key] = items
+    return items
+
+
+def next_work_day(work_days, d):
+    n = d + timedelta(days=1)
+    for _ in range(7):
+        if n.isoweekday() in work_days:
+            break
+        n += timedelta(days=1)
+    return n
+
+
+def rdv_overview(path, sheet, work_days):
+    if not path or not sheet:
+        return {"configured": False}
+    items = read_calendar(path, sheet)  # lecture du fichier, hors verrou de la base
+    today = date.today()
+    nxt = next_work_day(work_days or [1, 2, 3, 4, 5], today)
+    return {
+        "configured": True, "today": today.isoformat(), "next_date": nxt.isoformat(),
+        "items_today": [i for i in items if i["date"] == today.isoformat()],
+        "items_next": [i for i in items if i["date"] == nxt.isoformat()],
+        "upcoming": sum(1 for i in items if i["date"] > nxt.isoformat()),
+        "read_at": now_iso(), "file": Path(path).name,
+    }
 
 
 # --------------------------------------------------------------------------- chrono
@@ -1067,6 +1243,12 @@ class Handler(BaseHTTPRequestHandler):
                         set_setting(con, k, v)
                     res = public_settings(con)
                 return self._json(200, res)
+
+            case ("GET", ["rdv"]):
+                with tx() as con:
+                    cfg = (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "",
+                           json.loads(get_setting(con, "work_days")))
+                return self._json(200, rdv_overview(*cfg))
 
             case ("GET", ["info"]):
                 backups = sorted(BACKUP_DIR.glob("bureau-*.db")) if BACKUP_DIR.exists() else []

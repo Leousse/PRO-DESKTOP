@@ -162,6 +162,7 @@ const S = {
   showAllDone: false,
   drag: null,
   update: null,
+  rdv: null, rdvError: '', rdvAt: 0, rdvLoading: false,
 };
 try { S.taskView = localStorage.getItem('bureau-task-view') || 'kanban'; } catch (e) { /* ignore */ }
 
@@ -852,6 +853,8 @@ function renderHome() {
     ${progressHTML(total / target)}
     <div class="chart compact">${chartHTML(mondayOf(new Date()), S.cur, true)}</div>`;
 
+  renderRdv();
+
   const urgent = S.tasks.filter((t) => isLate(t) || isDueToday(t)).sort(sortByUrgency);
   const doing = S.tasks.filter((t) => t.status === 'doing' && !urgent.includes(t)).sort(sortByUrgency);
   const todayList = [...urgent, ...doing].slice(0, 7);
@@ -872,6 +875,53 @@ function renderHome() {
     <div class="card-head"><h3>Projets actifs</h3><a class="link" href="#/projets">Tous les projets</a></div>
     ${active.length ? `<div class="projects-grid mini">${active.map((p) => projectCard(p, true)).join('')}</div>`
       : `<div class="empty-mini">Aucun projet actif. <a class="link" href="#/projets">Créer un projet</a></div>`}`;
+}
+
+/* ================================================================ RDV du jour (fichier Avancement) */
+function rdvRows(items) {
+  return `<div class="rdv-table">
+    <div class="rdv-row head"><span>Heure</span><span>Personne</span><span>Poste</span><span>Service</span><span>Type</span></div>
+    ${items.map((i) => `<div class="rdv-row"><span class="rdv-time">${esc(i.time) || '–'}</span><span>${esc(i.person)}</span><span class="mono">${esc(i.pc)}</span><span>${esc(i.service)}</span><span>${i.type ? `<span class="chip" style="--c:var(--accent)">${esc(i.type)}</span>` : ''}</span></div>`).join('')}
+  </div>`;
+}
+
+function renderRdv() {
+  const el = $('#homeRdv');
+  if (!el) return;
+  const head = (right = '') => `<div class="card-head"><h3>Interventions</h3><span class="rdv-actions">${right}<button class="icon-btn${S.rdvLoading ? ' spinning' : ''}" id="rdvRefresh" title="Relire le fichier">${ic('sync')}</button></span></div>`;
+  const r = S.rdv;
+  if (S.rdvError) {
+    el.innerHTML = `${head()}<div class="empty-mini">${esc(S.rdvError)}</div>`;
+    return;
+  }
+  if (!r) { el.innerHTML = `${head()}<div class="empty-mini">Lecture du fichier…</div>`; return; }
+  if (!r.configured) {
+    el.innerHTML = `<div class="card-head"><h3>Interventions</h3></div><div class="empty-mini">Relie ton fichier Avancement pour voir ici les RDV du jour. <a class="link" href="#/parametres">Ouvrir les paramètres</a></div>`;
+    return;
+  }
+  const nextLabel = cap(fmtDay(parseISO(r.next_date), { weekday: 'long' }));
+  const isTomorrow = r.next_date === iso(addDays(new Date(), 1));
+  el.innerHTML = `${head(`<span class="muted small">${esc(r.file)} · lu à ${r.read_at.slice(11, 16)}</span>`)}
+    <div class="rdv-block"><div class="rdv-title">Aujourd'hui <span class="count">${r.items_today.length}</span></div>
+      ${r.items_today.length ? rdvRows(r.items_today) : '<div class="empty-mini">Aucune intervention aujourd\'hui.</div>'}</div>
+    <div class="rdv-block"><div class="rdv-title">${isTomorrow ? 'Demain' : nextLabel} <span class="count">${r.items_next.length}</span></div>
+      ${r.items_next.length ? rdvRows(r.items_next) : '<div class="empty-mini">Rien de prévu.</div>'}</div>
+    ${r.upcoming ? `<p class="muted small">${plural(r.upcoming, 'autre RDV planifié')} après.</p>` : ''}`;
+}
+
+async function loadRdv({ force = false } = {}) {
+  if (S.rdvLoading || (!force && Date.now() - S.rdvAt < 60000)) return;
+  S.rdvLoading = true;
+  try {
+    S.rdv = await api('rdv');
+    S.rdvError = '';
+  } catch (e) {
+    S.rdvError = e.message;
+  } finally {
+    S.rdvLoading = false;
+    S.rdvAt = Date.now();
+    if (S.page === 'accueil') renderRdv();
+  }
 }
 
 /* ================================================================ Heures */
@@ -1102,6 +1152,8 @@ function renderSettings() {
   const s = S.settings;
   f.weekly_target.value = s.weekly_target;
   f.daily_target.value = s.daily_target;
+  f.rdv_path.value = s.rdv_path || '';
+  f.rdv_sheet.value = s.rdv_sheet || '';
   const [m = ['', ''], a = ['', '']] = s.schedule;
   [f.m_start.value, f.m_end.value, f.a_start.value, f.a_end.value] = [m[0], m[1], a[0], a[1]];
   $('#dayPick').innerHTML = DAY_LETTER.map((l, i) =>
@@ -1228,6 +1280,7 @@ async function route() {
     try { S.projectLog = await api(`projects/${S.projectId}/log`); } catch (e) { fail(e); }
   }
   render();
+  if (S.page === 'accueil') loadRdv();
   window.scrollTo(0, 0);
 }
 
@@ -1283,6 +1336,7 @@ function bind() {
     if (tgt.closest('#editProject')) return openProjectForm(projById(S.projectId));
     if (tgt.closest('#newProject')) return openProjectForm();
     if (tgt.closest('#syncBtn')) return syncProject(tgt.closest('#syncBtn'));
+    if (tgt.closest('#rdvRefresh')) { S.rdvLoading || (loadRdv({ force: true }), renderRdv()); return; }
   });
 
   // Ajouts rapides (kanban et page projet) + journal
@@ -1372,8 +1426,10 @@ function bind() {
     try {
       S.settings = await api('settings', { method: 'PUT', body: {
         weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), schedule, work_days,
+        rdv_path: f.rdv_path.value, rdv_sheet: f.rdv_sheet.value,
       } });
       toast('Paramètres enregistrés', 'ok');
+      S.rdv = null; S.rdvError = ''; loadRdv({ force: true });
     } catch (e) { fail(e); }
   });
   $('#updateFile').addEventListener('change', (e) => {
@@ -1440,5 +1496,6 @@ function tick() {
   let last = null;
   try { last = localStorage.getItem('bureau-update-check'); } catch (e) { /* ignore */ }
   if (last !== todayISO()) api('info').then((i) => { if (i.update_repo) checkUpdate({ silent: true }); }).catch(() => {});
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); if (S.page === 'accueil') loadRdv(); } });
+  setInterval(() => { if (S.page === 'accueil' && !document.hidden) loadRdv({ force: true }); }, 5 * 60 * 1000);
 })();
