@@ -1,0 +1,6 @@
+{
+  "port": 8765,
+  "db_path": "%USERPROFILE%\\Documents\\Bureau\\bureau.db",
+  "open_window": true,
+  "backups_keep": 14
+}

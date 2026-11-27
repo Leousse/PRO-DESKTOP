@@ -1,0 +1,1166 @@
+#!/usr/bin/env python3
+"""
+Bureau - plateforme perso de travail (serveur local).
+
+Uniquement la bibliotheque standard de Python : aucun pip install, aucun droit admin.
+Lancement : double-clic sur lancer.bat (ou `python app.py`).
+L'interface s'ouvre dans une fenetre Edge en mode application.
+"""
+import csv
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+import xml.etree.ElementTree as ET
+import zipfile
+from contextlib import contextmanager
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+VERSION = "0.3.0"
+BASE = Path(__file__).resolve().parent
+STATIC = BASE / "static"
+CONFIG_FILE = BASE / "config.json"
+
+logging.basicConfig(
+    filename=str(BASE / "bureau.log"),
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+log = logging.getLogger("bureau")
+
+
+# =========================================================================== config
+# Depot GitHub ou sont publiees les nouvelles versions (release avec un fichier bureau.zip)
+DEFAULT_UPDATE_REPO = "Leousse/PRO-DESKTOP"
+UPDATE_ASSET = "bureau.zip"
+
+def load_config():
+    cfg = {"port": 8765, "db_path": str(BASE / "data" / "bureau.db"), "open_window": True,
+           "backups_keep": 14, "update_repo": DEFAULT_UPDATE_REPO, "github_token": ""}
+    if CONFIG_FILE.exists():
+        try:
+            cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
+        except Exception as exc:  # config cassee : on garde les valeurs par defaut
+            log.error("config.json invalide : %s", exc)
+    return cfg
+
+
+CFG = load_config()
+PORT = int(CFG["port"])
+DB_PATH = Path(os.path.expandvars(str(CFG["db_path"]))).expanduser()
+BACKUP_DIR = DB_PATH.parent / "backups"
+URL = f"http://127.0.0.1:{PORT}/"
+# Protection DNS rebinding : on n'accepte que ces en-tetes Host
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+SERVER = None
+RESTART = False
+
+# =========================================================================== base de donnees
+DEFAULT_SETTINGS = {
+    "weekly_target": "35",
+    "daily_target": "7",
+    "schedule": json.dumps([["09:00", "12:30"], ["14:00", "17:30"]]),
+    "work_days": json.dumps([1, 2, 3, 4, 5]),  # 1 = lundi ... 7 = dimanche
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS entries(
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    date        TEXT    NOT NULL,
+    start_time  TEXT,
+    end_time    TEXT,
+    pause_min   INTEGER NOT NULL DEFAULT 0,
+    type        TEXT    NOT NULL DEFAULT 'travail',
+    note        TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS projects(
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    color       TEXT NOT NULL DEFAULT '#7c88ff',
+    status      TEXT NOT NULL DEFAULT 'active',
+    start_date  TEXT,
+    end_date    TEXT,
+    counters    TEXT NOT NULL DEFAULT '{}',
+    excel       TEXT NOT NULL DEFAULT '{}',
+    synced_at   TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_log(
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    date        TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_log_project ON project_log(project_id);
+CREATE TABLE IF NOT EXISTS tasks(
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'todo',
+    priority    TEXT NOT NULL DEFAULT 'normal',
+    due_date    TEXT,
+    project_id  INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    tags        TEXT NOT NULL DEFAULT '[]',
+    checklist   TEXT NOT NULL DEFAULT '[]',
+    waiting_for TEXT NOT NULL DEFAULT '',
+    follow_up   TEXT,
+    position    REAL NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    done_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+"""
+
+TYPES = {
+    "travail": "Travail",
+    "teletravail": "Télétravail",
+    "ecole": "École",
+    "conge": "Congé",
+    "ferie": "Férié",
+    "recup": "Récup",
+}
+# Types qui, sans horaires, comptent comme une journee complete (objectif journalier)
+CREDITED = {"ecole", "conge", "ferie"}
+TASK_STATUSES = ("todo", "doing", "waiting", "done")
+PRIORITIES = ("low", "normal", "high", "urgent")
+PROJECT_STATUSES = ("active", "paused", "done")
+COUNTER_KEYS = ("total", "sans_rdv", "rdv", "migres")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+CELL_RE = re.compile(r"^[A-Z]{1,3}[1-9]\d{0,6}$")
+DB_LOCK = threading.RLock()
+
+
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code, self.msg = code, msg
+
+
+def now_iso():
+    return datetime.now().replace(microsecond=0).isoformat()
+
+
+@contextmanager
+def tx():
+    """Connexion + transaction, serialisee (une seule personne, SQLite suffit largement)."""
+    with DB_LOCK:
+        con = sqlite3.connect(DB_PATH, timeout=10)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+
+def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tx() as con:
+        con.executescript(SCHEMA)
+        for k, v in DEFAULT_SETTINGS.items():
+            con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v))
+
+
+def get_setting(con, key):
+    row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_setting(con, key, value):
+    if value is None:
+        con.execute("DELETE FROM settings WHERE key = ?", (key,))
+    else:
+        con.execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+
+
+def public_settings(con):
+    return {
+        "weekly_target": float(get_setting(con, "weekly_target")),
+        "daily_target": float(get_setting(con, "daily_target")),
+        "schedule": json.loads(get_setting(con, "schedule")),
+        "work_days": json.loads(get_setting(con, "work_days")),
+    }
+
+
+# =========================================================================== sauvegardes
+def backup_db(force=False):
+    """Copie coherente de la base (API backup de SQLite), une par jour, rotation."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = date.today().isoformat() if not force else datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    target = BACKUP_DIR / f"bureau-{stamp}.db"
+    if target.exists():
+        return None
+    with DB_LOCK:
+        src = sqlite3.connect(DB_PATH)
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+    keep = max(1, int(CFG.get("backups_keep", 14)))
+    for old in sorted(BACKUP_DIR.glob("bureau-*.db"))[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    log.info("Sauvegarde : %s", target)
+    return target
+
+
+def backup_loop():
+    while True:
+        try:
+            backup_db()
+        except Exception:
+            log.exception("Sauvegarde automatique en échec")
+        time.sleep(3600)
+
+
+# =========================================================================== validation
+def parse_date(value, field="date"):
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        raise ApiError(400, f"{field} invalide (format AAAA-MM-JJ)")
+
+
+def opt_date(value, field):
+    return parse_date(value, field) if value not in (None, "") else None
+
+
+def to_id(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Identifiant invalide")
+
+
+def text(value, limit):
+    return str(value or "").strip()[:limit]
+
+
+def range_params(frm, to):
+    today = date.today()
+    frm = parse_date(frm, "from") if frm else today.replace(day=1).isoformat()
+    to = parse_date(to, "to") if to else today.isoformat()
+    if frm > to:
+        raise ApiError(400, "La date de début doit précéder la date de fin")
+    return frm, to
+
+
+# --------------------------------------------------------------------------- heures
+def row_to_entry(r):
+    return {"id": r["id"], "date": r["date"], "start": r["start_time"], "end": r["end_time"],
+            "pause_min": r["pause_min"], "type": r["type"], "note": r["note"]}
+
+
+def to_min(t):
+    h, m = t.split(":")
+    return int(h) * 60 + int(m)
+
+
+def entry_minutes(e, daily_target):
+    if not e["start"]:
+        return daily_target * 60 if e["type"] in CREDITED else 0
+    if not e["end"]:
+        return 0
+    d = to_min(e["end"]) - to_min(e["start"])
+    if d < 0:  # passage de minuit
+        d += 1440
+    return max(0, d - e["pause_min"])
+
+
+def clean_entry(d):
+    if not isinstance(d, dict):
+        raise ApiError(400, "Objet JSON attendu")
+    day = parse_date(d.get("date", ""))
+    start = d.get("start") or None
+    end = d.get("end") or None
+    for t in (start, end):
+        if t is not None and not TIME_RE.match(str(t)):
+            raise ApiError(400, "Heure invalide (format HH:MM)")
+    if end and not start:
+        raise ApiError(400, "Heure de fin sans heure de début")
+    typ = d.get("type", "travail")
+    if typ not in TYPES:
+        raise ApiError(400, "Type inconnu")
+    try:
+        pause = int(d.get("pause_min") or 0)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Pause invalide")
+    if not 0 <= pause <= 1440:
+        raise ApiError(400, "Pause hors limites")
+    return day, start, end, pause, typ, text(d.get("note"), 2000)
+
+
+def clean_settings(body):
+    out = {}
+    if "weekly_target" in body:
+        v = float(body["weekly_target"])
+        if not 0 < v <= 80:
+            raise ApiError(400, "Objectif hebdo entre 0 et 80 h")
+        out["weekly_target"] = v
+    if "daily_target" in body:
+        v = float(body["daily_target"])
+        if not 0 < v <= 24:
+            raise ApiError(400, "Objectif journalier entre 0 et 24 h")
+        out["daily_target"] = v
+    if "schedule" in body:
+        sch = body["schedule"]
+        if not isinstance(sch, list) or len(sch) > 4:
+            raise ApiError(400, "Journée type invalide")
+        for rng in sch:
+            if (not isinstance(rng, list) or len(rng) != 2
+                    or not all(isinstance(t, str) and TIME_RE.match(t) for t in rng)
+                    or rng[0] >= rng[1]):
+                raise ApiError(400, "Plage horaire invalide dans la journée type")
+        out["schedule"] = json.dumps(sch)
+    if "work_days" in body:
+        wd = body["work_days"]
+        if not isinstance(wd, list) or not all(isinstance(x, int) and 1 <= x <= 7 for x in wd):
+            raise ApiError(400, "Jours travaillés invalides")
+        out["work_days"] = json.dumps(sorted(set(wd)))
+    return out
+
+
+# --------------------------------------------------------------------------- taches
+def row_to_task(r):
+    return {
+        "id": r["id"], "title": r["title"], "description": r["description"],
+        "status": r["status"], "priority": r["priority"], "due_date": r["due_date"],
+        "project_id": r["project_id"], "tags": json.loads(r["tags"]),
+        "checklist": json.loads(r["checklist"]), "waiting_for": r["waiting_for"],
+        "follow_up": r["follow_up"], "position": r["position"],
+        "created_at": r["created_at"], "done_at": r["done_at"],
+    }
+
+
+def clean_task(con, d):
+    if not isinstance(d, dict):
+        raise ApiError(400, "Objet JSON attendu")
+    title = text(d.get("title"), 300)
+    if not title:
+        raise ApiError(400, "Le titre est obligatoire")
+    status = d.get("status", "todo")
+    if status not in TASK_STATUSES:
+        raise ApiError(400, "Statut inconnu")
+    prio = d.get("priority", "normal")
+    if prio not in PRIORITIES:
+        raise ApiError(400, "Priorité inconnue")
+    pid = d.get("project_id")
+    if pid in (None, ""):
+        pid = None
+    else:
+        pid = to_id(pid)
+        if not con.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone():
+            raise ApiError(400, "Projet introuvable")
+    tags = d.get("tags") or []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    if not isinstance(tags, list):
+        raise ApiError(400, "Étiquettes invalides")
+    tags = list(dict.fromkeys(text(t, 40) for t in tags if text(t, 40)))[:12]
+    checklist = d.get("checklist") or []
+    if not isinstance(checklist, list) or len(checklist) > 100:
+        raise ApiError(400, "Checklist invalide")
+    checklist = [{"text": text(i.get("text"), 300), "done": bool(i.get("done"))}
+                 for i in checklist if isinstance(i, dict) and text(i.get("text"), 300)]
+    try:
+        position = float(d.get("position") or 0)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Position invalide")
+    return {
+        "title": title, "description": text(d.get("description"), 10000),
+        "status": status, "priority": prio,
+        "due_date": opt_date(d.get("due_date"), "Échéance"),
+        "project_id": pid,
+        "tags": json.dumps(tags, ensure_ascii=False),
+        "checklist": json.dumps(checklist, ensure_ascii=False),
+        "waiting_for": text(d.get("waiting_for"), 200),
+        "follow_up": opt_date(d.get("follow_up"), "Date de relance"),
+        "position": position,
+    }
+
+
+TASK_COLS = ("title", "description", "status", "priority", "due_date", "project_id",
+             "tags", "checklist", "waiting_for", "follow_up", "position")
+
+
+def get_task(con, tid):
+    r = con.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+    if not r:
+        raise ApiError(404, "Tâche introuvable")
+    return row_to_task(r)
+
+
+# --------------------------------------------------------------------------- projets
+def project_stats(con):
+    stats = {}
+    today = date.today().isoformat()
+    for r in con.execute(
+            "SELECT project_id, COUNT(*) total, "
+            "SUM(status = 'done') done, SUM(status = 'waiting') waiting, "
+            "SUM(status != 'done' AND due_date IS NOT NULL AND due_date < ?) overdue "
+            "FROM tasks WHERE project_id IS NOT NULL GROUP BY project_id", (today,)):
+        stats[r["project_id"]] = {"total": r["total"], "done": r["done"] or 0,
+                                  "waiting": r["waiting"] or 0, "overdue": r["overdue"] or 0}
+    return stats
+
+
+def row_to_project(r, stats=None):
+    return {
+        "id": r["id"], "name": r["name"], "description": r["description"],
+        "color": r["color"], "status": r["status"],
+        "start_date": r["start_date"], "end_date": r["end_date"],
+        "counters": json.loads(r["counters"]), "excel": json.loads(r["excel"]),
+        "synced_at": r["synced_at"], "created_at": r["created_at"],
+        "tasks": (stats or {}).get(r["id"], {"total": 0, "done": 0, "waiting": 0, "overdue": 0}),
+    }
+
+
+def get_project(con, pid):
+    r = con.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+    if not r:
+        raise ApiError(404, "Projet introuvable")
+    return row_to_project(r, project_stats(con))
+
+
+def clean_project(d):
+    if not isinstance(d, dict):
+        raise ApiError(400, "Objet JSON attendu")
+    name = text(d.get("name"), 120)
+    if not name:
+        raise ApiError(400, "Le nom du projet est obligatoire")
+    color = d.get("color") or "#7c88ff"
+    if not COLOR_RE.match(color):
+        raise ApiError(400, "Couleur invalide")
+    status = d.get("status", "active")
+    if status not in PROJECT_STATUSES:
+        raise ApiError(400, "Statut de projet inconnu")
+    counters_in = d.get("counters") or {}
+    counters = {}
+    for k in COUNTER_KEYS:
+        v = counters_in.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Les compteurs doivent être des nombres entiers")
+        if not 0 <= v <= 1_000_000:
+            raise ApiError(400, "Compteur hors limites")
+        counters[k] = v
+    ex = d.get("excel") or {}
+    cells = {}
+    for k in COUNTER_KEYS:
+        ref = str((ex.get("cells") or {}).get(k) or "").strip().upper().replace("$", "")
+        if ref and not CELL_RE.match(ref):
+            raise ApiError(400, f"Référence de cellule invalide : {ref} (ex. B4)")
+        if ref:
+            cells[k] = ref
+    excel = {"path": text(ex.get("path"), 500).strip('"'), "sheet": text(ex.get("sheet"), 100),
+             "cells": cells}
+    return {
+        "name": name, "description": text(d.get("description"), 5000), "color": color,
+        "status": status,
+        "start_date": opt_date(d.get("start_date"), "Date de début"),
+        "end_date": opt_date(d.get("end_date"), "Date de fin"),
+        "counters": json.dumps(counters), "excel": json.dumps(excel, ensure_ascii=False),
+    }
+
+
+# --------------------------------------------------------------------------- lecture Excel
+XNS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+M_T = "{%s}t" % XNS["m"]
+M_C = "{%s}c" % XNS["m"]
+
+
+def read_excel_cells(path, sheet, cells):
+    """Lit les valeurs (calculees) de quelques cellules d'un .xlsx/.xlsm, sans Excel ni module externe.
+
+    On travaille sur une copie temporaire : le fichier peut rester ouvert par un collegue.
+    """
+    src = Path(path)
+    if not src.is_file():
+        raise ApiError(400, f"Fichier introuvable : {path}")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "copie.zip"
+        try:
+            shutil.copyfile(src, tmp)
+        except PermissionError:
+            raise ApiError(423, "Fichier verrouillé, réessaie dans un instant")
+        try:
+            z = zipfile.ZipFile(tmp)
+        except zipfile.BadZipFile:
+            raise ApiError(400, "Ce fichier n'est pas un classeur .xlsx/.xlsm")
+        with z:
+            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            sheets = wb.find("m:sheets", XNS)
+            names = [s.get("name") for s in sheets]
+            rid = next((s.get(R_ID) for s in sheets if s.get("name") == sheet), None)
+            if not rid:
+                raise ApiError(400, f"Feuille « {sheet} » introuvable. Feuilles : {', '.join(names)}")
+            rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            target = next(r.get("Target") for r in rels if r.get("Id") == rid)
+            target = target.lstrip("/")
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                shared = ["".join(t.text or "" for t in si.iter(M_T)) for si in root.findall("m:si", XNS)]
+            wanted = set(cells.values())
+            found = {}
+            for c in ET.fromstring(z.read(target)).iter(M_C):
+                ref = c.get("r")
+                if ref not in wanted:
+                    continue
+                t, v = c.get("t"), c.find("m:v", XNS)
+                if t == "s" and v is not None:
+                    found[ref] = shared[int(v.text)]
+                elif t == "inlineStr":
+                    found[ref] = "".join(x.text or "" for x in c.iter(M_T))
+                else:
+                    found[ref] = v.text if v is not None else None
+    out = {}
+    for key, ref in cells.items():
+        raw = found.get(ref)
+        if raw in (None, ""):
+            out[key] = 0
+            continue
+        try:
+            out[key] = round(float(str(raw).replace(",", ".").replace(" ", "").replace(" ", "")))
+        except ValueError:
+            raise ApiError(400, f"La cellule {ref} ne contient pas un nombre (« {raw} »)")
+    return out
+
+
+# --------------------------------------------------------------------------- chrono
+def timer_state(con):
+    tid = get_setting(con, "timer_id")
+    entry = None
+    if tid:
+        r = con.execute("SELECT * FROM entries WHERE id = ?", (int(tid),)).fetchone()
+        if r and r["end_time"] is None:
+            entry = row_to_entry(r)
+        else:  # entree supprimee ou terminee a la main : on nettoie
+            for k in ("timer_id", "timer_started", "pause_since"):
+                set_setting(con, k, None)
+    pause_since = get_setting(con, "pause_since") if entry else None
+    return {
+        "running": entry is not None,
+        "paused": pause_since is not None,
+        "entry": entry,
+        "started_at": get_setting(con, "timer_started") if entry else None,
+        "pause_since": pause_since,
+    }
+
+
+def timer_action(con, action):
+    st = timer_state(con)
+    now = datetime.now().replace(microsecond=0)
+    if action == "start":
+        if st["running"]:
+            raise ApiError(409, "Le chrono tourne déjà")
+        cur = con.execute(
+            "INSERT INTO entries(date, start_time, type) VALUES(?, ?, 'travail')",
+            (now.date().isoformat(), now.strftime("%H:%M")),
+        )
+        set_setting(con, "timer_id", cur.lastrowid)
+        set_setting(con, "timer_started", now.isoformat())
+    elif action not in ("pause", "resume", "stop"):
+        raise ApiError(404, "Action inconnue")
+    elif not st["running"]:
+        raise ApiError(409, "Aucun chrono en cours")
+    elif action == "pause":
+        if st["paused"]:
+            raise ApiError(409, "Déjà en pause")
+        set_setting(con, "pause_since", now.isoformat())
+    else:  # resume / stop
+        if st["paused"]:
+            since = datetime.fromisoformat(st["pause_since"])
+            add = round((now - since).total_seconds() / 60)
+            con.execute("UPDATE entries SET pause_min = pause_min + ? WHERE id = ?",
+                        (add, st["entry"]["id"]))
+            set_setting(con, "pause_since", None)
+        elif action == "resume":
+            raise ApiError(409, "Le chrono n'est pas en pause")
+        if action == "stop":
+            con.execute("UPDATE entries SET end_time = ? WHERE id = ?",
+                        (now.strftime("%H:%M"), st["entry"]["id"]))
+            set_setting(con, "timer_id", None)
+            set_setting(con, "timer_started", None)
+    return timer_state(con)
+
+
+# --------------------------------------------------------------------------- export
+def csv_safe(value):
+    """Evite l'injection de formules a l'ouverture dans Excel."""
+    s = str(value)
+    return "'" + s if s[:1] in ("=", "+", "-", "@") else s
+
+
+def export_csv(con, frm, to):
+    rows = [row_to_entry(r) for r in con.execute(
+        "SELECT * FROM entries WHERE date BETWEEN ? AND ? ORDER BY date, start_time", (frm, to))]
+    daily = float(get_setting(con, "daily_target"))
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Date", "Type", "Début", "Fin", "Pause (min)", "Durée (h)", "Note"])
+    total = 0
+    for e in rows:
+        m = entry_minutes(e, daily)
+        total += m
+        w.writerow([e["date"], TYPES[e["type"]], e["start"] or "", e["end"] or "",
+                    e["pause_min"], f"{m / 60:.2f}".replace(".", ","), csv_safe(e["note"])])
+    w.writerow([])
+    w.writerow(["Total", "", "", "", "", f"{total / 60:.2f}".replace(".", ","), ""])
+    return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM pour qu'Excel lise l'UTF-8
+
+
+# --------------------------------------------------------------------------- mise a jour
+UPDATABLE = {"app.py", "lancer.bat", "README.md", "config.example.json"}
+
+
+def apply_update(data):
+    """Installe une nouvelle version a partir d'un zip. Les donnees et config.json ne sont jamais touches."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ApiError(400, "Ce fichier n'est pas un zip valide")
+    with z:
+        names = z.namelist()
+        roots = sorted((n for n in names if n.endswith("app.py") and n.count("/") <= 1), key=len)
+        if not roots:
+            raise ApiError(400, "Zip invalide : app.py introuvable")
+        root = roots[0][: -len("app.py")]
+        files = {}
+        for n in names:
+            if not n.startswith(root) or n.endswith("/"):
+                continue
+            rel = n[len(root):]
+            parts = rel.split("/")
+            if ".." in parts or rel.startswith("/") or "\\" in rel:
+                continue
+            if rel in UPDATABLE or (parts[0] == "static" and len(parts) > 1):
+                files[rel] = z.read(n)
+    if "static/index.html" not in files:
+        raise ApiError(400, "Zip invalide : static/index.html introuvable")
+    try:
+        compile(files["app.py"], "app.py", "exec")
+    except SyntaxError as e:
+        raise ApiError(400, f"app.py invalide dans le zip : {e}")
+    if b"def apply_update" not in files["app.py"] or b"class Handler" not in files["app.py"]:
+        raise ApiError(400, "Ce zip ne contient pas une version de Bureau")
+    m = re.search(rb'^VERSION = "([^"]+)"', files["app.py"], re.M)
+    new_version = m.group(1).decode() if m else "?"
+
+    # Sauvegarde du code actuel pour pouvoir revenir en arriere
+    bdir = BASE / "anciennes_versions" / f"{VERSION}_{datetime.now():%Y%m%d-%H%M%S}"
+    bdir.mkdir(parents=True)
+    for f in UPDATABLE:
+        if (BASE / f).exists():
+            shutil.copy2(BASE / f, bdir / f)
+    if STATIC.exists():
+        shutil.copytree(STATIC, bdir / "static")
+
+    new_static = BASE / "static.new"
+    shutil.rmtree(new_static, ignore_errors=True)
+    for rel, content in files.items():
+        if rel.startswith("static/"):
+            dest = (new_static / rel[len("static/"):]).resolve()
+            if not dest.is_relative_to(new_static.resolve()):
+                continue
+        else:
+            dest = BASE / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+    shutil.rmtree(STATIC, ignore_errors=True)
+    new_static.rename(STATIC)
+    log.info("Mise à jour %s -> %s installée", VERSION, new_version)
+    return new_version
+
+
+# --------------------------------------------------------------------------- mise a jour GitHub
+class _DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """GitHub redirige les telechargements vers un autre domaine : on n'y envoie pas le jeton."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urlparse(newurl).hostname != urlparse(req.full_url).hostname:
+            new.remove_header("Authorization")
+        return new
+
+
+# Le proxy de Windows (si l'entreprise en utilise un) est detecte automatiquement par urllib
+GH_OPENER = urllib.request.build_opener(_DropAuthOnRedirect)
+
+
+def gh_request(url, accept="application/vnd.github+json", limit=20_000_000):
+    headers = {"Accept": accept, "User-Agent": f"Bureau/{VERSION}", "X-GitHub-Api-Version": "2022-11-28"}
+    if CFG.get("github_token"):
+        headers["Authorization"] = f"Bearer {CFG['github_token']}"
+    try:
+        with GH_OPENER.open(urllib.request.Request(url, headers=headers), timeout=30) as r:
+            data = r.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ApiError(502, "Aucune version trouvée sur GitHub (dépôt privé sans jeton, ou pas encore de release)")
+        if e.code in (401, 403):
+            raise ApiError(502, f"GitHub refuse l'accès ({e.code}) : vérifie le jeton, ou réessaie dans une heure")
+        raise ApiError(502, f"GitHub a répondu avec l'erreur {e.code}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        reason = getattr(e, "reason", e)
+        raise ApiError(502, f"Impossible de joindre GitHub ({reason}). Le réseau ou le proxy le bloque peut-être.")
+    if len(data) > limit:
+        raise ApiError(413, "Fichier de mise à jour trop volumineux")
+    return data
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
+
+
+def latest_release():
+    repo = (CFG.get("update_repo") or "").strip()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ApiError(400, "Aucun dépôt GitHub de mise à jour n'est configuré")
+    rel = json.loads(gh_request(f"https://api.github.com/repos/{repo}/releases/latest"))
+    tag = (rel.get("tag_name") or "").lstrip("vV")
+    asset = next((a for a in rel.get("assets", []) if a.get("name") == UPDATE_ASSET), None)
+    return {
+        "current": VERSION, "latest": tag, "newer": version_tuple(tag) > version_tuple(VERSION),
+        "name": rel.get("name") or tag, "notes": rel.get("body") or "",
+        "published_at": rel.get("published_at"), "html_url": rel.get("html_url"),
+        "asset_url": asset["url"] if asset else None, "repo": repo,
+    }
+
+
+# =========================================================================== HTTP
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Bureau/" + VERSION
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # -- envoi
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _raw(self, ctype, limit):
+        # Un Content-Type non "simple" force un preflight CORS : un site externe ne peut pas ecrire ici
+        if not self.headers.get("Content-Type", "").startswith(ctype):
+            raise ApiError(415, f"Content-Type {ctype} requis")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            raise ApiError(413, "Requête trop volumineuse")
+        return self.rfile.read(n) if n else b""
+
+    def _body(self):
+        raw = self._raw("application/json", 1_000_000) or b"{}"
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            raise ApiError(400, "JSON invalide")
+
+    # -- routage
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method):
+        if self.headers.get("Host", "") not in ALLOWED_HOSTS:
+            return self._send(403, b"Forbidden", "text/plain")
+        url = urlparse(self.path)
+        try:
+            if url.path.startswith("/api/"):
+                return self._api(method, url)
+            if method != "GET":
+                raise ApiError(405, "Méthode non autorisée")
+            return self._static(url.path)
+        except ApiError as e:
+            self._json(e.code, {"error": e.msg})
+        except Exception as e:
+            log.exception("Erreur sur %s %s", method, self.path)
+            self._json(500, {"error": f"Erreur interne : {e}"})
+
+    def _static(self, path):
+        if path in ("", "/"):
+            path = "/index.html"
+        p = (STATIC / path.lstrip("/")).resolve()
+        if not p.is_relative_to(STATIC.resolve()) or not p.is_file():
+            raise ApiError(404, "Introuvable")
+        self._send(200, p.read_bytes(), MIME.get(p.suffix, "application/octet-stream"),
+                   {"Content-Security-Policy": CSP})
+
+    def _api(self, method, url):
+        global RESTART
+        parts = [p for p in url.path[len("/api/"):].split("/") if p]
+        q = parse_qs(url.query)
+
+        def arg(k):
+            v = q.get(k)
+            return v[0] if v else None
+
+        body = None
+        if method in ("POST", "PUT") and parts != ["update"]:
+            body = self._body()
+
+        match (method, parts):
+            # ----------------------------------------------------------- heures
+            case ("GET", ["entries"]):
+                frm, to = range_params(arg("from"), arg("to"))
+                with tx() as con:
+                    res = [row_to_entry(r) for r in con.execute(
+                        "SELECT * FROM entries WHERE date BETWEEN ? AND ? "
+                        "ORDER BY date, start_time", (frm, to))]
+                return self._json(200, res)
+
+            case ("POST", ["entries"]):
+                vals = clean_entry(body)
+                with tx() as con:
+                    cur = con.execute(
+                        "INSERT INTO entries(date, start_time, end_time, pause_min, type, note) "
+                        "VALUES(?, ?, ?, ?, ?, ?)", vals)
+                    res = row_to_entry(con.execute(
+                        "SELECT * FROM entries WHERE id = ?", (cur.lastrowid,)).fetchone())
+                return self._json(201, res)
+
+            case ("PUT", ["entries", eid]):
+                vals = clean_entry(body)
+                with tx() as con:
+                    cur = con.execute(
+                        "UPDATE entries SET date=?, start_time=?, end_time=?, pause_min=?, "
+                        "type=?, note=? WHERE id=?", (*vals, to_id(eid)))
+                    if cur.rowcount == 0:
+                        raise ApiError(404, "Entrée introuvable")
+                    res = row_to_entry(con.execute(
+                        "SELECT * FROM entries WHERE id = ?", (to_id(eid),)).fetchone())
+                    timer_state(con)  # nettoie le chrono si on a ferme l'entree en cours
+                return self._json(200, res)
+
+            case ("DELETE", ["entries", eid]):
+                with tx() as con:
+                    if con.execute("DELETE FROM entries WHERE id = ?", (to_id(eid),)).rowcount == 0:
+                        raise ApiError(404, "Entrée introuvable")
+                    timer_state(con)
+                return self._json(200, {"ok": True})
+
+            case ("GET", ["timer"]):
+                with tx() as con:
+                    res = timer_state(con)
+                return self._json(200, res)
+
+            case ("POST", ["timer", action]):
+                with tx() as con:
+                    res = timer_action(con, action)
+                return self._json(200, res)
+
+            case ("GET", ["export.csv"]):
+                frm, to = range_params(arg("from"), arg("to"))
+                with tx() as con:
+                    data = export_csv(con, frm, to)
+                return self._send(200, data, "text/csv; charset=utf-8", {
+                    "Content-Disposition": f'attachment; filename="heures_{frm}_{to}.csv"'})
+
+            # ----------------------------------------------------------- taches
+            case ("GET", ["tasks"]):
+                with tx() as con:
+                    res = [row_to_task(r) for r in con.execute(
+                        "SELECT * FROM tasks ORDER BY position, id")]
+                return self._json(200, res)
+
+            case ("POST", ["tasks"]):
+                with tx() as con:
+                    t = clean_task(con, body)
+                    if "position" not in body:
+                        mx = con.execute("SELECT MAX(position) FROM tasks WHERE status = ?",
+                                         (t["status"],)).fetchone()[0]
+                        t["position"] = (mx or 0) + 1
+                    cols = ", ".join(TASK_COLS)
+                    cur = con.execute(
+                        f"INSERT INTO tasks({cols}, created_at, done_at) "
+                        f"VALUES({', '.join('?' * len(TASK_COLS))}, ?, ?)",
+                        (*[t[c] for c in TASK_COLS], now_iso(),
+                         now_iso() if t["status"] == "done" else None))
+                    res = get_task(con, cur.lastrowid)
+                return self._json(201, res)
+
+            case ("PUT", ["tasks", tid]):
+                # Mise a jour partielle : on fusionne avec l'existant puis on revalide tout
+                with tx() as con:
+                    old = get_task(con, to_id(tid))
+                    t = clean_task(con, {**old, **body})
+                    if t["status"] == "done":
+                        done_at = old["done_at"] if old["status"] == "done" else now_iso()
+                    else:
+                        done_at = None
+                    con.execute(
+                        f"UPDATE tasks SET {', '.join(c + ' = ?' for c in TASK_COLS)}, done_at = ? "
+                        f"WHERE id = ?", (*[t[c] for c in TASK_COLS], done_at, old["id"]))
+                    res = get_task(con, old["id"])
+                return self._json(200, res)
+
+            case ("DELETE", ["tasks", tid]):
+                with tx() as con:
+                    if con.execute("DELETE FROM tasks WHERE id = ?", (to_id(tid),)).rowcount == 0:
+                        raise ApiError(404, "Tâche introuvable")
+                return self._json(200, {"ok": True})
+
+            # ----------------------------------------------------------- projets
+            case ("GET", ["projects"]):
+                with tx() as con:
+                    stats = project_stats(con)
+                    res = [row_to_project(r, stats) for r in con.execute(
+                        "SELECT * FROM projects ORDER BY status = 'done', name COLLATE NOCASE")]
+                return self._json(200, res)
+
+            case ("POST", ["projects"]):
+                p = clean_project(body)
+                with tx() as con:
+                    cols = list(p)
+                    cur = con.execute(
+                        f"INSERT INTO projects({', '.join(cols)}, created_at) "
+                        f"VALUES({', '.join('?' * len(cols))}, ?)", (*p.values(), now_iso()))
+                    res = get_project(con, cur.lastrowid)
+                return self._json(201, res)
+
+            case ("PUT", ["projects", pid]):
+                p = clean_project(body)
+                with tx() as con:
+                    get_project(con, to_id(pid))
+                    con.execute(f"UPDATE projects SET {', '.join(k + ' = ?' for k in p)} WHERE id = ?",
+                                (*p.values(), to_id(pid)))
+                    res = get_project(con, to_id(pid))
+                return self._json(200, res)
+
+            case ("DELETE", ["projects", pid]):
+                with tx() as con:
+                    if con.execute("DELETE FROM projects WHERE id = ?", (to_id(pid),)).rowcount == 0:
+                        raise ApiError(404, "Projet introuvable")
+                return self._json(200, {"ok": True})
+
+            case ("POST", ["projects", pid, "sync"]):
+                with tx() as con:
+                    p = get_project(con, to_id(pid))
+                ex = p["excel"]
+                if not ex.get("path") or not ex.get("sheet") or not ex.get("cells"):
+                    raise ApiError(400, "Source Excel non configurée (fichier, feuille et cellules)")
+                values = read_excel_cells(ex["path"], ex["sheet"], ex["cells"])  # hors verrou : lecture lente
+                with tx() as con:
+                    counters = {**p["counters"], **values}
+                    con.execute("UPDATE projects SET counters = ?, synced_at = ? WHERE id = ?",
+                                (json.dumps(counters), now_iso(), p["id"]))
+                    res = get_project(con, p["id"])
+                return self._json(200, res)
+
+            case ("GET", ["projects", pid, "log"]):
+                with tx() as con:
+                    res = [dict(r) for r in con.execute(
+                        "SELECT * FROM project_log WHERE project_id = ? ORDER BY date DESC, id DESC",
+                        (to_id(pid),))]
+                return self._json(200, res)
+
+            case ("POST", ["projects", pid, "log"]):
+                txt = text(body.get("text"), 5000)
+                if not txt:
+                    raise ApiError(400, "Le texte est vide")
+                day = parse_date(body.get("date") or date.today().isoformat())
+                with tx() as con:
+                    get_project(con, to_id(pid))
+                    cur = con.execute(
+                        "INSERT INTO project_log(project_id, date, text, created_at) VALUES(?, ?, ?, ?)",
+                        (to_id(pid), day, txt, now_iso()))
+                    res = dict(con.execute("SELECT * FROM project_log WHERE id = ?",
+                                           (cur.lastrowid,)).fetchone())
+                return self._json(201, res)
+
+            case ("DELETE", ["log", lid]):
+                with tx() as con:
+                    if con.execute("DELETE FROM project_log WHERE id = ?", (to_id(lid),)).rowcount == 0:
+                        raise ApiError(404, "Note introuvable")
+                return self._json(200, {"ok": True})
+
+            # ----------------------------------------------------------- systeme
+            case ("GET", ["settings"]):
+                with tx() as con:
+                    res = public_settings(con)
+                return self._json(200, res)
+
+            case ("PUT", ["settings"]):
+                try:
+                    values = clean_settings(body)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Valeur numérique invalide")
+                with tx() as con:
+                    for k, v in values.items():
+                        set_setting(con, k, v)
+                    res = public_settings(con)
+                return self._json(200, res)
+
+            case ("GET", ["info"]):
+                backups = sorted(BACKUP_DIR.glob("bureau-*.db")) if BACKUP_DIR.exists() else []
+                return self._json(200, {
+                    "version": VERSION, "db_path": str(DB_PATH), "url": URL,
+                    "update_repo": CFG.get("update_repo") or "",
+                    "backup_dir": str(BACKUP_DIR), "backups": len(backups),
+                    "last_backup": backups[-1].name if backups else None,
+                })
+
+            case ("POST", ["backup"]):
+                target = backup_db(force=True)
+                return self._json(200, {"path": str(target)})
+
+            case ("GET", ["update", "check"]):
+                rel = latest_release()
+                rel.pop("asset_url", None)
+                return self._json(200, rel)
+
+            case ("POST", ["update", "github"]):
+                rel = latest_release()
+                if not rel["newer"]:
+                    raise ApiError(409, f"Tu as déjà la dernière version ({VERSION})")
+                if not rel["asset_url"]:
+                    raise ApiError(502, f"La version {rel['latest']} n'a pas de fichier {UPDATE_ASSET}")
+                data = gh_request(rel["asset_url"], accept="application/octet-stream")
+                new_version = apply_update(data)
+                self._json(200, {"ok": True, "version": new_version})
+                RESTART = True
+                threading.Thread(target=SERVER.shutdown, daemon=True).start()
+                return None
+
+            case ("POST", ["update"]):
+                data = self._raw("application/zip", 20_000_000)
+                new_version = apply_update(data)
+                self._json(200, {"ok": True, "version": new_version})
+                RESTART = True
+                threading.Thread(target=SERVER.shutdown, daemon=True).start()
+                return None
+
+            case ("POST", ["shutdown"]):
+                self._json(200, {"ok": True})
+                threading.Thread(target=SERVER.shutdown, daemon=True).start()
+                return None
+
+        raise ApiError(404, "Route inconnue")
+
+
+# =========================================================================== lancement
+def already_running():
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def open_window():
+    """Ouvre l'interface dans une fenetre Edge sans barre d'adresse (sinon navigateur par defaut)."""
+    if not CFG.get("open_window", True) or os.environ.get("BUREAU_NO_WINDOW"):
+        return
+    if sys.platform == "win32":
+        for root in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+            exe = Path(root or "") / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if root and exe.exists():
+                subprocess.Popen([str(exe), f"--app={URL}", "--window-size=1440,900"])
+                return
+    webbrowser.open(URL)
+
+
+def main():
+    global SERVER
+    if os.environ.get("BUREAU_NO_WINDOW"):  # redemarrage apres mise a jour : on attend la liberation du port
+        for _ in range(50):
+            if not already_running():
+                break
+            time.sleep(0.2)
+    if already_running():  # deja lance : on ouvre juste une fenetre
+        open_window()
+        return
+    init_db()
+    threading.Thread(target=backup_loop, daemon=True).start()
+    SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # local uniquement
+    log.info("Bureau %s sur %s (base : %s)", VERSION, URL, DB_PATH)
+    print(f"Bureau {VERSION} -> {URL}\nBase : {DB_PATH}\nCtrl+C pour arrêter.")
+    threading.Timer(0.5, open_window).start()
+    try:
+        SERVER.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        SERVER.server_close()
+    if RESTART:
+        log.info("Redémarrage après mise à jour")
+        env = dict(os.environ, BUREAU_NO_WINDOW="1")
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([sys.executable, str(BASE / "app.py")], cwd=str(BASE), env=env,
+                         creationflags=flags if sys.platform == "win32" else 0)
+    else:
+        log.info("Arrêt du serveur")
+
+
+if __name__ == "__main__":
+    main()

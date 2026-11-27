@@ -1,0 +1,50 @@
+# Bureau — plateforme perso de travail
+
+Version 0.2 : **Heures**, **Tâches** (kanban + calendrier), **Projets** (suivi, lien Excel, journal de bord),
+rapport hebdomadaire, sauvegardes automatiques et mise à jour intégrée.
+
+## Lancer
+Double-clic sur **`lancer.bat`**. L'interface s'ouvre dans une fenêtre Edge sans barre d'adresse.
+
+Rien à installer : uniquement Python (bibliothèque standard), pas de `pip`, pas de droits admin.
+Le serveur n'écoute que sur ton PC (`127.0.0.1:8765`), il n'est pas joignable depuis le réseau.
+
+Astuce : clic droit sur `lancer.bat` > Créer un raccourci, puis mets-le sur le bureau
+ou dans `shell:startup` pour un lancement à l'ouverture de session.
+
+## Passer de la 0.1 à la 0.2 (une seule fois, à la main)
+1. Paramètres > Arrêter le serveur.
+2. Remplace `app.py`, `README.md` et le dossier `static` par ceux de ce zip. Ne touche pas au dossier `data`.
+3. Relance `lancer.bat`. Tes heures sont conservées.
+
+À partir de la 0.2, les mises à jour se font depuis l'application : **Paramètres > Mise à jour**,
+choisis le zip, puis « Installer ». L'ancienne version est gardée dans `anciennes_versions`.
+
+## Tâches
+- Kanban À faire / En cours / En attente / Fait, avec glisser-déposer entre et dans les colonnes
+- Vue calendrier par échéance : clic sur un jour pour créer, glisser une tâche pour changer sa date
+- Priorité, échéance, projet, étiquettes, checklist, « en attente de » + date de relance
+- Recherche et filtres (projet, priorité), ajout rapide en bas de chaque colonne
+- Raccourcis : `N` nouvelle tâche, `Ctrl+Entrée` enregistrer, `Échap` fermer
+
+## Projets et lien avec le fichier Excel de suivi
+Chaque projet a un suivi des postes (total, sans RDV, RDV prévus, migrés), ses tâches et un journal de bord.
+
+Les compteurs peuvent être lus dans ton classeur `.xlsx` / `.xlsm` : dans « Modifier », renseigne le chemin
+du fichier, le nom de la feuille et la cellule de chaque compteur (ex. `B4`), puis clique sur « Synchroniser ».
+Le fichier n'est jamais modifié et peut rester ouvert par un collègue : Bureau lit une copie temporaire.
+Ce sont les valeurs telles qu'enregistrées par Excel lors de la dernière sauvegarde du classeur.
+
+## Sauvegardes
+Une copie de la base est faite chaque jour dans `data\backups` (les 14 dernières sont gardées),
+et à la demande depuis Paramètres. Pour restaurer : arrête le serveur, remplace `data\bureau.db` par la sauvegarde.
+
+## Placer la base ailleurs
+Copie `config.example.json` en `config.json` et modifie `db_path`, par exemple :
+
+```json
+{ "port": 8765, "db_path": "H:\\Bureau\\bureau.db", "open_window": true, "backups_keep": 14 }
+```
+
+## Arrêter
+Paramètres > Arrêter le serveur (fermer la fenêtre ne coupe pas le serveur).

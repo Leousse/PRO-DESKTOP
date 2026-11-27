@@ -1,0 +1,1444 @@
+'use strict';
+
+/* ================================================================ Constantes */
+const TYPES = {
+  travail:     { label: 'Travail',     color: 'var(--c-travail)' },
+  teletravail: { label: 'Télétravail', color: 'var(--c-tele)' },
+  ecole:       { label: 'École',       color: 'var(--c-ecole)' },
+  conge:       { label: 'Congé',       color: 'var(--c-conge)' },
+  ferie:       { label: 'Férié',       color: 'var(--c-ferie)' },
+  recup:       { label: 'Récup',       color: 'var(--c-recup)' },
+};
+const CREDITED = ['ecole', 'conge', 'ferie'];
+const STATUSES = [
+  { id: 'todo',    label: 'À faire',    color: 'var(--muted)' },
+  { id: 'doing',   label: 'En cours',   color: 'var(--accent)' },
+  { id: 'waiting', label: 'En attente', color: 'var(--warning)' },
+  { id: 'done',    label: 'Fait',       color: 'var(--success)' },
+];
+const STATUS = Object.fromEntries(STATUSES.map((s) => [s.id, s]));
+const PRIO = {
+  urgent: { label: 'Urgente', color: 'var(--danger)',  rank: 0 },
+  high:   { label: 'Haute',   color: 'var(--warning)', rank: 1 },
+  normal: { label: 'Normale', color: 'var(--c-tele)',  rank: 2 },
+  low:    { label: 'Basse',   color: 'var(--muted)',   rank: 3 },
+};
+const PROJECT_STATUS = { active: 'Actif', paused: 'En pause', done: 'Terminé' };
+const PROJECT_COLORS = ['#7c88ff', '#a78bfa', '#22d3ee', '#34d399', '#fbbf24', '#fb923c', '#f472b6', '#f87171'];
+const COUNTERS = [
+  { id: 'total',    label: 'Postes au total' },
+  { id: 'sans_rdv', label: 'Sans RDV' },
+  { id: 'rdv',      label: 'RDV prévus' },
+  { id: 'migres',   label: 'Migrés' },
+];
+const DAY_SHORT = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
+const DAY_LETTER = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
+const DONE_LIMIT = 10;
+
+const PATHS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  kanban: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 7v8M12 7v4M16 7v10"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  play: '<path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+  download: '<path d="M12 4v11m-5-5 5 5 5-5M4 20h16"/>',
+  template: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M9 15l2 2 4-4"/>',
+  power: '<path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  check: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>',
+  hourglass: '<path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9"/>',
+  report: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/>',
+  save: '<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8M7 21v-7h10v7"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2M3 12A9 9 0 0 1 18.5 5.8"/><path d="M18 2v4h-4M6 22v-4h4"/>',
+  excel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/>',
+  flag: '<path d="M5 21V4h11l-2 4 2 4H5"/>',
+};
+const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${PATHS[n] || ''}</svg>`;
+
+/* ================================================================ Utilitaires */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const pad = (n) => String(n).padStart(2, '0');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const mondayOf = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); return addDays(x, -((x.getDay() + 6) % 7)); };
+const todayISO = () => iso(new Date());
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fmtH = (min) => { const s = min < 0 ? '−' : ''; min = Math.abs(Math.round(min)); return `${s}${Math.floor(min / 60)}h${pad(min % 60)}`; };
+const fmtClock = (sec) => { sec = Math.max(0, Math.floor(sec)); return `${Math.floor(sec / 3600)}:${pad(Math.floor(sec / 60) % 60)}:${pad(sec % 60)}`; };
+const fmtDay = (d, opts = { weekday: 'long', day: 'numeric', month: 'long' }) => d.toLocaleDateString('fr-FR', opts);
+const fmtShort = (s) => parseISO(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+const fmtDateTime = (s) => new Date(s).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+// plural(3, 'tâche ouverte', 'tâches ouvertes') -> '3 tâches ouvertes'
+const plural = (n, one, many) => `${n} ${n > 1 ? (many || one.split(' ').map((w) => w + 's').join(' ')) : one}`;
+const isoWeek = (d) => {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return Math.ceil(((t - y0) / 864e5 + 1) / 7);
+};
+
+async function api(path, { method = 'GET', body, raw } = {}) {
+  const opts = { method, headers: {} };
+  if (raw) {
+    opts.headers['Content-Type'] = raw.type;
+    opts.body = raw.data;
+  } else if (method === 'POST' || method === 'PUT') {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body ?? {});
+  }
+  const res = await fetch('/api/' + path, opts);
+  const data = (res.headers.get('content-type') || '').includes('json') ? await res.json() : null;
+  if (!res.ok) throw new Error(data?.error || `Erreur ${res.status}`);
+  return data;
+}
+
+function toast(msg, kind = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 3400);
+}
+const fail = (e) => toast(e.message || String(e), 'err');
+
+function hydrateIcons(root = document) {
+  $$('[data-icon]', root).forEach((el) => {
+    if (el.dataset.iconDone) return;
+    el.insertAdjacentHTML('afterbegin', ic(el.dataset.icon));
+    el.dataset.iconDone = '1';
+  });
+}
+
+// Bouton "deux clics pour confirmer", sans boîte de dialogue bloquante
+function armed(btn, label = 'Confirmer ?') {
+  if (btn.dataset.armed) return true;
+  btn.dataset.armed = '1';
+  const old = btn.innerHTML;
+  btn.classList.add('confirm');
+  btn.textContent = label;
+  setTimeout(() => {
+    if (!btn.isConnected) return;
+    delete btn.dataset.armed;
+    btn.classList.remove('confirm');
+    btn.innerHTML = old;
+  }, 3000);
+  return false;
+}
+
+/* ================================================================ État */
+const S = {
+  settings: null,
+  info: null,
+  timer: { running: false },
+  weekStart: mondayOf(new Date()),
+  week: [], cur: [], month: [],
+  tasks: [], projects: [],
+  page: 'accueil', projectId: null, projectLog: [],
+  taskView: 'kanban',
+  calMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  filter: { q: '', project: '', prio: '' },
+  showAllDone: false,
+  drag: null,
+  update: null,
+};
+try { S.taskView = localStorage.getItem('bureau-task-view') || 'kanban'; } catch (e) { /* ignore */ }
+
+const projById = (id) => S.projects.find((p) => p.id === id);
+const taskById = (id) => S.tasks.find((t) => t.id === id);
+
+/* ================================================================ Calculs heures */
+function timerSeconds() {
+  const t = S.timer;
+  if (!t.running) return 0;
+  const now = Date.now();
+  let sec = (now - new Date(t.started_at).getTime()) / 1000 - t.entry.pause_min * 60;
+  if (t.paused) sec -= (now - new Date(t.pause_since).getTime()) / 1000;
+  return Math.max(0, sec);
+}
+
+function entryMinutes(e) {
+  if (!e.start) return CREDITED.includes(e.type) ? S.settings.daily_target * 60 : 0;
+  if (!e.end) return S.timer.running && S.timer.entry.id === e.id ? timerSeconds() / 60 : 0;
+  let d = toMin(e.end) - toMin(e.start);
+  if (d < 0) d += 1440;
+  return Math.max(0, d - (e.pause_min || 0));
+}
+
+const sumMin = (list) => list.reduce((a, e) => a + entryMinutes(e), 0);
+const byDate = (list, day) => list.filter((e) => e.date === day);
+const isWorkDay = (d) => S.settings.work_days.includes(((d.getDay() + 6) % 7) + 1);
+
+function expectedToDate(weekStart) {
+  const today = todayISO();
+  let n = 0;
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(weekStart, i);
+    if (iso(d) > today) break;
+    if (isWorkDay(d)) n++;
+  }
+  return n * S.settings.daily_target * 60;
+}
+
+/* ================================================================ Chargement */
+async function loadWeek() {
+  const from = iso(S.weekStart), to = iso(addDays(S.weekStart, 6));
+  const curStart = mondayOf(new Date());
+  const mid = addDays(S.weekStart, 3);
+  const mFrom = iso(new Date(mid.getFullYear(), mid.getMonth(), 1));
+  const mTo = iso(new Date(mid.getFullYear(), mid.getMonth() + 1, 0));
+  [S.week, S.cur, S.month] = await Promise.all([
+    api(`entries?from=${from}&to=${to}`),
+    api(`entries?from=${iso(curStart)}&to=${iso(addDays(curStart, 6))}`),
+    api(`entries?from=${mFrom}&to=${mTo}`),
+  ]);
+}
+
+async function refresh() {
+  try {
+    const [timer, tasks, projects] = await Promise.all([api('timer'), api('tasks'), api('projects'), loadWeek()]);
+    Object.assign(S, { timer, tasks, projects });
+    if (S.page === 'projets' && S.projectId) S.projectLog = await api(`projects/${S.projectId}/log`);
+    render();
+  } catch (e) { fail(e); }
+}
+
+/* ================================================================ Chrono */
+function timerHTML() {
+  const t = S.timer;
+  let state = 'Arrêté', sub = 'Prêt à démarrer', btns;
+  if (!t.running) {
+    btns = `<button class="btn primary big" data-timer-act="start">${ic('play')}Démarrer</button>`;
+  } else if (t.paused) {
+    state = 'En pause';
+    sub = `Pause depuis ${t.pause_since.slice(11, 16)}`;
+    btns = `<button class="btn success big" data-timer-act="resume">${ic('play')}Reprendre</button>
+            <button class="btn ghost big" data-timer-act="stop">${ic('stop')}Terminer</button>`;
+  } else {
+    state = 'En cours';
+    sub = `Démarré à ${t.entry.start}${t.entry.pause_min ? ` · ${t.entry.pause_min} min de pause` : ''}`;
+    btns = `<button class="btn warn big" data-timer-act="pause">${ic('pause')}Pause</button>
+            <button class="btn ghost big" data-timer-act="stop">${ic('stop')}Terminer</button>`;
+  }
+  return `<div class="timer-top"><span class="timer-label"><span class="pulse"></span>${state}</span><span class="muted">${esc(sub)}</span></div>
+          <div class="timer-time" data-elapsed>${fmtClock(timerSeconds())}</div>
+          <div class="timer-actions">${btns}</div>`;
+}
+
+function renderTimers() {
+  $$('[data-timer]').forEach((el) => {
+    el.className = `card timer-card${S.timer.running ? ' running' : ''}${S.timer.paused ? ' paused' : ''}`;
+    el.innerHTML = timerHTML();
+  });
+  const mini = $('#miniTimer');
+  mini.hidden = !S.timer.running;
+  mini.className = `mini-timer${S.timer.paused ? ' paused' : ''}`;
+  mini.innerHTML = `${ic(S.timer.paused ? 'pause' : 'clock')}<span data-elapsed>${fmtClock(timerSeconds())}</span>`;
+}
+
+async function timerAct(action) {
+  try {
+    S.timer = await api(`timer/${action}`, { method: 'POST' });
+    const msg = { start: 'Chrono démarré', pause: 'Pause', resume: 'Reprise', stop: 'Session enregistrée' }[action];
+    toast(msg, action === 'stop' ? 'ok' : '');
+    await refresh();
+  } catch (e) { fail(e); }
+}
+
+/* ================================================================ Graphique heures */
+function chartHTML(weekStart, entries, compact = false) {
+  const daily = S.settings.daily_target * 60;
+  const today = todayISO();
+  const days = [...Array(7)].map((_, i) => {
+    const d = addDays(weekStart, i);
+    const list = byDate(entries, iso(d));
+    const segs = {};
+    list.forEach((e) => { segs[e.type] = (segs[e.type] || 0) + entryMinutes(e); });
+    return { d, total: sumMin(list), segs };
+  });
+  const max = Math.max(daily * 1.35, ...days.map((x) => x.total)) || 1;
+  const targetPct = (daily / max) * 100;
+  return days.map(({ d, total, segs }, i) => {
+    const h = (total / max) * 100;
+    const parts = Object.entries(segs).filter(([, m]) => m > 0)
+      .map(([t, m]) => `<span style="flex:${m};background:${TYPES[t].color}" title="${TYPES[t].label} : ${fmtH(m)}"></span>`).join('');
+    const cls = `${iso(d) === today ? ' today' : ''}${isWorkDay(d) ? '' : ' off'}`;
+    const lbl = compact ? DAY_SHORT[i] : `${DAY_SHORT[i]} ${d.getDate()}`;
+    return `<div class="bar-col${cls}">
+      <div class="bar-val">${total ? fmtH(total) : ''}</div>
+      <div class="bar-track">
+        ${isWorkDay(d) ? `<div class="target-line" style="bottom:${targetPct}%"></div>` : ''}
+        <div class="bar" style="height:${h}%">${parts}</div>
+      </div>
+      <div class="bar-lbl">${lbl}</div>
+    </div>`;
+  }).join('');
+}
+
+function statHTML(label, value, suffix, foot, progress) {
+  const p = progress == null ? '' : progressHTML(progress);
+  return `<div class="stat-label">${label}</div>
+          <div class="stat-value">${value}${suffix ? `<small>${suffix}</small>` : ''}</div>
+          ${p}<div class="stat-foot">${foot}</div>`;
+}
+const progressHTML = (ratio, color) =>
+  `<div class="progress${ratio >= 1 ? ' over' : ''}"><span style="width:${Math.min(100, Math.max(0, ratio * 100))}%${color ? `;background:${color}` : ''}"></span></div>`;
+
+/* ================================================================ Tâches : helpers */
+function dueInfo(d, done) {
+  if (!d) return null;
+  const today = todayISO();
+  const diff = Math.round((parseISO(d) - parseISO(today)) / 864e5);
+  let label = diff === 0 ? "Aujourd'hui" : diff === 1 ? 'Demain' : diff === -1 ? 'Hier' : fmtShort(d);
+  const cls = done ? '' : diff < 0 ? 'late' : diff === 0 ? 'today' : diff <= 2 ? 'soon' : '';
+  return { label, cls };
+}
+const dueChip = (t) => {
+  const d = dueInfo(t.due_date, t.status === 'done');
+  return d ? `<span class="meta due ${d.cls}">${ic('calendar')}${d.label}</span>` : '';
+};
+const isOpen = (t) => t.status !== 'done';
+const isLate = (t) => isOpen(t) && t.due_date && t.due_date < todayISO();
+const isDueToday = (t) => isOpen(t) && t.due_date === todayISO();
+const needsFollowUp = (t) => t.status === 'waiting' && t.follow_up && t.follow_up <= todayISO();
+const sortByUrgency = (a, b) =>
+  (a.due_date || '9999') .localeCompare(b.due_date || '9999') || PRIO[a.priority].rank - PRIO[b.priority].rank;
+
+function filteredTasks() {
+  const { q, project, prio } = S.filter;
+  const needle = q.trim().toLowerCase();
+  return S.tasks.filter((t) => {
+    if (project === 'none' && t.project_id) return false;
+    if (project && project !== 'none' && t.project_id !== Number(project)) return false;
+    if (prio && t.priority !== prio) return false;
+    if (needle) {
+      const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  });
+}
+
+function taskCard(t, { compact = false } = {}) {
+  const p = projById(t.project_id);
+  const done = t.status === 'done';
+  const clDone = t.checklist.filter((c) => c.done).length;
+  const meta = [
+    t.priority === 'urgent' || t.priority === 'high'
+      ? `<span class="meta prio" style="--c:${PRIO[t.priority].color}">${ic('flag')}${PRIO[t.priority].label}</span>` : '',
+    dueChip(t),
+    t.checklist.length ? `<span class="meta${clDone === t.checklist.length ? ' ok' : ''}">${ic('check')}${clDone}/${t.checklist.length}</span>` : '',
+    t.status === 'waiting' && (t.waiting_for || t.follow_up)
+      ? `<span class="meta wait${needsFollowUp(t) ? ' late' : ''}">${ic('hourglass')}${esc(t.waiting_for)}${t.follow_up ? `${t.waiting_for ? ' · ' : ''}relance ${fmtShort(t.follow_up)}` : ''}</span>` : '',
+    p && !compact ? `<span class="meta proj"><i class="pdot" style="--c:${p.color}"></i>${esc(p.name)}</span>` : '',
+  ].join('');
+  return `<div class="tcard${done ? ' done' : ''}" draggable="true" data-task="${t.id}" style="--p:${PRIO[t.priority].color}">
+    <div class="tcard-title">${esc(t.title)}</div>
+    ${t.tags.length ? `<div class="tags">${t.tags.map((x) => `<span class="tagchip">${esc(x)}</span>`).join('')}</div>` : ''}
+    ${meta ? `<div class="tcard-meta">${meta}</div>` : ''}
+  </div>`;
+}
+
+async function saveTask(id, patch, { silent = false } = {}) {
+  // Mise à jour optimiste : l'interface réagit tout de suite
+  const t = taskById(id);
+  if (t) Object.assign(t, patch);
+  render();
+  try {
+    const res = await api(`tasks/${id}`, { method: 'PUT', body: patch });
+    Object.assign(taskById(id) || {}, res);
+    if (!silent) toast('Tâche mise à jour', 'ok');
+    await refresh();
+  } catch (e) { fail(e); refresh(); }
+}
+
+/* ================================================================ Tâches : kanban */
+function renderKanban() {
+  const list = filteredTasks();
+  $('#kanban').innerHTML = STATUSES.map((s) => {
+    let items = list.filter((t) => t.status === s.id);
+    let more = '';
+    if (s.id === 'done') {
+      items.sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''));
+      if (!S.showAllDone && items.length > DONE_LIMIT) {
+        more = `<button class="show-more" data-show-done>Afficher les ${items.length - DONE_LIMIT} autres</button>`;
+        items = items.slice(0, DONE_LIMIT);
+      }
+    } else {
+      items.sort((a, b) => a.position - b.position || a.id - b.id);
+    }
+    const count = list.filter((t) => t.status === s.id).length;
+    return `<div class="kcol" data-status="${s.id}">
+      <div class="kcol-head"><span class="dot" style="--c:${s.color}"></span>${s.label}<span class="count">${count}</span></div>
+      <div class="kcol-body" data-status="${s.id}">
+        ${items.map((t) => taskCard(t)).join('') || '<div class="kcol-empty">Glisse une tâche ici</div>'}
+      </div>
+      ${more}
+      <form class="quick-add" data-status="${s.id}">
+        <input name="title" placeholder="+ Ajouter une tâche" autocomplete="off" maxlength="300">
+      </form>
+    </div>`;
+  }).join('');
+}
+
+function cardAfter(body, y) {
+  return $$('.tcard:not(.dragging)', body).find((c) => {
+    const r = c.getBoundingClientRect();
+    return y < r.top + r.height / 2;
+  });
+}
+
+function placeholder() {
+  let ph = $('.drop-ph');
+  if (!ph) { ph = document.createElement('div'); ph.className = 'drop-ph'; }
+  return ph;
+}
+
+function bindTaskDnD() {
+  const page = $('#page-taches');
+  page.addEventListener('dragstart', (e) => {
+    const c = e.target.closest('[data-task]');
+    if (!c) return;
+    S.drag = Number(c.dataset.task);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', c.dataset.task);
+    requestAnimationFrame(() => c.classList.add('dragging'));
+  });
+  page.addEventListener('dragend', () => {
+    S.drag = null;
+    $$('.dragging').forEach((x) => x.classList.remove('dragging'));
+    $$('.drop-ph').forEach((x) => x.remove());
+    $$('.over').forEach((x) => x.classList.remove('over'));
+  });
+  page.addEventListener('dragover', (e) => {
+    if (S.drag == null) return;
+    const body = e.target.closest('.kcol-body');
+    const cell = e.target.closest('.cal-cell');
+    if (!body && !cell) return;
+    e.preventDefault();
+    $$('.over').forEach((x) => x.classList.remove('over'));
+    if (cell) { cell.classList.add('over'); return; }
+    body.closest('.kcol').classList.add('over');
+    const ph = placeholder();
+    const after = cardAfter(body, e.clientY);
+    $('.kcol-empty', body)?.remove();
+    if (after) body.insertBefore(ph, after); else body.appendChild(ph);
+  });
+  page.addEventListener('drop', (e) => {
+    if (S.drag == null) return;
+    const id = S.drag;
+    const cell = e.target.closest('.cal-cell');
+    if (cell) {
+      e.preventDefault();
+      if (taskById(id).due_date !== cell.dataset.date) saveTask(id, { due_date: cell.dataset.date }, { silent: true });
+      return;
+    }
+    const body = e.target.closest('.kcol-body');
+    if (!body) return;
+    e.preventDefault();
+    const ph = $('.drop-ph');
+    const sib = (el, dir) => { while (el && (!el.dataset.task || el.classList.contains('dragging'))) el = el[dir]; return el; };
+    const prev = ph && sib(ph.previousElementSibling, 'previousElementSibling');
+    const next = ph && sib(ph.nextElementSibling, 'nextElementSibling');
+    const pp = prev && taskById(Number(prev.dataset.task)).position;
+    const np = next && taskById(Number(next.dataset.task)).position;
+    const position = prev && next ? (pp + np) / 2 : prev ? pp + 1 : next ? np - 1 : 1;
+    const status = body.dataset.status;
+    const t = taskById(id);
+    if (t.status === status && t.position === position) return render();
+    saveTask(id, { status, position }, { silent: true });
+    if (status === 'done' && t.status !== 'done') toast('Bravo, tâche terminée', 'ok');
+  });
+}
+
+/* ================================================================ Tâches : calendrier */
+function renderCalendar() {
+  const m = S.calMonth;
+  const start = mondayOf(m);
+  const today = todayISO();
+  const list = filteredTasks();
+  const noDue = list.filter((t) => isOpen(t) && !t.due_date).length;
+  const cells = [...Array(42)].map((_, i) => {
+    const d = addDays(start, i);
+    const day = iso(d);
+    const items = list.filter((t) => t.due_date === day)
+      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || PRIO[a.priority].rank - PRIO[b.priority].rank);
+    const shown = items.slice(0, 4);
+    const cls = [d.getMonth() !== m.getMonth() && 'out', day === today && 'today', !isWorkDay(d) && 'weekend'].filter(Boolean).join(' ');
+    return `<div class="cal-cell ${cls}" data-date="${day}">
+      <div class="cal-num">${d.getDate()}</div>
+      ${shown.map((t) => `<div class="cal-task${t.status === 'done' ? ' done' : ''}${isLate(t) ? ' late' : ''}" draggable="true" data-task="${t.id}" style="--p:${PRIO[t.priority].color}" title="${esc(t.title)}">${esc(t.title)}</div>`).join('')}
+      ${items.length > 4 ? `<div class="cal-more">+${items.length - 4}</div>` : ''}
+    </div>`;
+  }).join('');
+  $('#calendar').innerHTML = `
+    <div class="cal-head">
+      <div class="seg">
+        <button type="button" data-cal="-1" aria-label="Mois précédent">${ic('left')}</button>
+        <button type="button" data-cal="0">Aujourd'hui</button>
+        <button type="button" data-cal="1" aria-label="Mois suivant">${ic('right')}</button>
+      </div>
+      <h2>${cap(m.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }))}</h2>
+      <span class="muted">${noDue ? `${plural(noDue, 'tâche ouverte')} sans échéance` : ''}</span>
+    </div>
+    <div class="cal-grid">
+      ${DAY_SHORT.map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+      ${cells}
+    </div>
+    <p class="hint" style="margin-top:10px">Clique sur un jour pour créer une tâche avec cette échéance, ou glisse une tâche vers un autre jour.</p>`;
+}
+
+function renderTasks() {
+  const open = S.tasks.filter(isOpen).length;
+  const late = S.tasks.filter(isLate).length;
+  $('#taskSub').innerHTML = `${plural(open, 'tâche ouverte')}${late ? ` · <span class="neg">${late} en retard</span>` : ''}`;
+  const sel = $('#filterProject');
+  const cur = S.filter.project;
+  sel.innerHTML = `<option value="">Tous les projets</option><option value="none">Sans projet</option>` +
+    S.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  sel.value = cur;
+  $('#viewKanban').classList.toggle('on', S.taskView === 'kanban');
+  $('#viewCal').classList.toggle('on', S.taskView === 'calendar');
+  $('#kanban').hidden = S.taskView !== 'kanban';
+  $('#calendar').hidden = S.taskView !== 'calendar';
+  if (S.taskView === 'kanban') renderKanban(); else renderCalendar();
+}
+
+/* ================================================================ Tâches : formulaire */
+function openTaskForm(task = null, defaults = {}) {
+  const t = task ? structuredClone(task) : {
+    title: '', description: '', status: 'todo', priority: 'normal', due_date: '',
+    project_id: S.page === 'projets' ? S.projectId : (S.filter.project && S.filter.project !== 'none' ? Number(S.filter.project) : null),
+    tags: [], checklist: [], waiting_for: '', follow_up: '', ...defaults,
+  };
+  const checklist = t.checklist.map((c) => ({ ...c }));
+  const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label || v}</option>`).join('');
+  openModal(`
+    <div class="modal-head">
+      <h2>${task ? 'Modifier la tâche' : 'Nouvelle tâche'}</h2>
+      ${task ? `<span class="muted small">Créée le ${fmtDateTime(task.created_at)}${task.done_at ? ` · terminée le ${fmtDateTime(task.done_at)}` : ''}</span>` : ''}
+    </div>
+    <form id="taskForm" class="wide">
+      <label>Titre<input name="title" required maxlength="300" value="${esc(t.title)}" placeholder="Ex. : Migrer les postes du service compta"></label>
+      <div class="f-row"><label>Description<textarea name="description" rows="3" placeholder="Détails, liens, numéros de ticket…">${esc(t.description)}</textarea></label></div>
+      <div class="f-row">
+        <label>Statut<select name="status">${opt(Object.fromEntries(STATUSES.map((s) => [s.id, s])), t.status)}</select></label>
+        <label>Priorité<select name="priority">${opt(PRIO, t.priority)}</select></label>
+        <label>Échéance<input type="date" name="due_date" value="${esc(t.due_date || '')}"></label>
+      </div>
+      <div class="f-row">
+        <label>Projet<select name="project_id"><option value="">Aucun</option>${S.projects.map((p) => `<option value="${p.id}" ${p.id === t.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label>Étiquettes<input name="tags" value="${esc(t.tags.join(', '))}" placeholder="intune, réseau, urgent…"></label>
+      </div>
+      <div class="f-row waiting-box" id="waitBox">
+        <label>En attente de<input name="waiting_for" maxlength="200" value="${esc(t.waiting_for)}" placeholder="Ex. : retour du fournisseur, validation N+1"></label>
+        <label>Relancer le<input type="date" name="follow_up" value="${esc(t.follow_up || '')}"></label>
+      </div>
+      <div class="checklist">
+        <div class="checklist-head"><h4>Checklist</h4><span class="muted small" id="clCount"></span></div>
+        <div id="clProgress"></div>
+        <div id="clItems"></div>
+        <input id="clNew" placeholder="+ Ajouter un élément (Entrée)" maxlength="300">
+      </div>
+      <div class="f-actions split">
+        <div>${task ? `<button type="button" class="btn danger" id="delTask">${ic('trash')}Supprimer</button>` : ''}</div>
+        <div class="f-actions-r">
+          <button type="button" class="btn ghost" data-close>Annuler</button>
+          <button type="submit" class="btn primary">Enregistrer</button>
+        </div>
+      </div>
+    </form>`);
+  const f = $('#taskForm');
+  const updWait = () => { $('#waitBox').hidden = f.status.value !== 'waiting'; };
+  f.status.addEventListener('change', updWait);
+  updWait();
+
+  const renderCl = () => {
+    const done = checklist.filter((c) => c.done).length;
+    $('#clCount').textContent = checklist.length ? `${done}/${checklist.length}` : '';
+    $('#clProgress').innerHTML = checklist.length ? progressHTML(done / checklist.length) : '';
+    $('#clItems').innerHTML = checklist.map((c, i) => `
+      <div class="cl-item${c.done ? ' done' : ''}">
+        <input type="checkbox" data-cl-check="${i}" ${c.done ? 'checked' : ''}>
+        <input class="cl-text" data-cl-text="${i}" value="${esc(c.text)}" maxlength="300">
+        <button type="button" class="icon-btn" data-cl-del="${i}" title="Retirer">${ic('x')}</button>
+      </div>`).join('');
+  };
+  renderCl();
+  $('#clItems').addEventListener('change', (e) => {
+    const i = e.target.dataset.clCheck;
+    if (i != null) { checklist[i].done = e.target.checked; renderCl(); }
+  });
+  $('#clItems').addEventListener('input', (e) => {
+    const i = e.target.dataset.clText;
+    if (i != null) checklist[i].text = e.target.value;
+  });
+  $('#clItems').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cl-del]');
+    if (b) { checklist.splice(Number(b.dataset.clDel), 1); renderCl(); }
+  });
+  $('#clNew').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = e.target.value.trim();
+    if (v) { checklist.push({ text: v, done: false }); e.target.value = ''; renderCl(); }
+  });
+
+  $('#delTask')?.addEventListener('click', async (e) => {
+    if (!armed(e.currentTarget, 'Confirmer la suppression')) return;
+    try {
+      await api(`tasks/${task.id}`, { method: 'DELETE' });
+      closeModal();
+      toast('Tâche supprimée', 'ok');
+      refresh();
+    } catch (err) { fail(err); }
+  });
+
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const pending = $('#clNew').value.trim();
+    if (pending) checklist.push({ text: pending, done: false });
+    const body = {
+      title: f.title.value.trim(), description: f.description.value,
+      status: f.status.value, priority: f.priority.value,
+      due_date: f.due_date.value || null,
+      project_id: f.project_id.value ? Number(f.project_id.value) : null,
+      tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
+      checklist: checklist.filter((c) => c.text.trim()),
+      waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
+    };
+    try {
+      if (task) await api(`tasks/${task.id}`, { method: 'PUT', body });
+      else await api('tasks', { method: 'POST', body });
+      closeModal();
+      toast(task ? 'Tâche modifiée' : 'Tâche créée', 'ok');
+      refresh();
+    } catch (err) { fail(err); }
+  });
+}
+
+/* ================================================================ Projets */
+function projectProgress(p) {
+  const c = p.counters || {};
+  if (c.total > 0) return { ratio: (c.migres || 0) / c.total, label: `${c.migres || 0} / ${c.total} postes migrés` };
+  if (p.tasks.total > 0) return { ratio: p.tasks.done / p.tasks.total, label: `${p.tasks.done} / ${p.tasks.total} tâches terminées` };
+  return null;
+}
+const pct = (r) => `${Math.round(r * 100)} %`;
+const statusChip = (s) => `<span class="pstatus st-${s}">${PROJECT_STATUS[s]}</span>`;
+
+function projectCard(p, mini = false) {
+  const pr = projectProgress(p);
+  const open = p.tasks.total - p.tasks.done;
+  return `<a class="card pcard${mini ? ' mini' : ''}" href="#/projets/${p.id}" style="--c:${p.color}">
+    <div class="pcard-head"><i class="pdot big"></i><h3>${esc(p.name)}</h3>${statusChip(p.status)}</div>
+    ${!mini && p.description ? `<p class="muted clamp">${esc(p.description)}</p>` : ''}
+    ${pr ? `<div class="pcard-progress"><div class="pp-label"><span>${pr.label}</span><b>${pct(pr.ratio)}</b></div>${progressHTML(pr.ratio, p.color)}</div>`
+         : '<p class="muted small">Pas encore de suivi</p>'}
+    <div class="pcard-foot">
+      <span>${plural(open, 'tâche ouverte')}</span>
+      ${p.tasks.waiting ? `<span class="warn-txt">${p.tasks.waiting} en attente</span>` : ''}
+      ${p.tasks.overdue ? `<span class="neg">${p.tasks.overdue} en retard</span>` : ''}
+      ${p.end_date ? `<span class="push">${ic('flag')}${fmtShort(p.end_date)}</span>` : ''}
+    </div>
+  </a>`;
+}
+
+function renderProjects() {
+  const detail = S.projectId != null;
+  $('#projectsList').hidden = detail;
+  $('#projectDetail').hidden = !detail;
+  if (detail) return renderProjectDetail();
+  $('#projectsGrid').innerHTML = S.projects.length
+    ? S.projects.map((p) => projectCard(p)).join('')
+    : `<div class="empty-state card span-all">
+        <div class="soon-icon big">${ic('folder')}</div>
+        <h3>Aucun projet pour l'instant</h3>
+        <p>Crée un projet pour suivre une migration (Windows 11, Intune, Exchange Online…), y rattacher des tâches et tenir un journal de bord.</p>
+        <button class="btn primary" type="button" data-new-project>${ic('plus')}Créer mon premier projet</button>
+      </div>`;
+}
+
+function renderProjectDetail() {
+  const p = projById(S.projectId);
+  const el = $('#projectDetail');
+  if (!p) { el.innerHTML = '<p class="muted">Projet introuvable.</p>'; return; }
+  const c = p.counters || {};
+  const hasCounters = COUNTERS.some((k) => c[k.id] != null);
+  const ex = p.excel || {};
+  const excelReady = ex.path && ex.sheet && Object.keys(ex.cells || {}).length;
+  const pr = projectProgress(p);
+  const tasks = S.tasks.filter((t) => t.project_id === p.id);
+
+  const tracking = hasCounters || excelReady ? `
+      <div class="counter-grid">
+        ${COUNTERS.map((k) => `<div class="counter"><span>${k.label}</span><b>${c[k.id] ?? '–'}</b></div>`).join('')}
+      </div>
+      ${c.total > 0 ? `<div class="pcard-progress"><div class="pp-label"><span>Avancement</span><b>${pct((c.migres || 0) / c.total)}</b></div>${progressHTML((c.migres || 0) / c.total, p.color)}</div>` : ''}
+      <div class="sync-row">
+        ${excelReady
+          ? `<span class="muted small">${ic('excel')}${esc(ex.path.split(/[\\/]/).pop())} · feuille « ${esc(ex.sheet)} »${p.synced_at ? ` · synchronisé le ${fmtDateTime(p.synced_at)}` : ' · jamais synchronisé'}</span>
+             <button class="btn ghost" type="button" id="syncBtn">${ic('sync')}Synchroniser</button>`
+          : '<span class="muted small">Compteurs saisis à la main. Tu peux les relier à ton fichier Excel dans « Modifier ».</span>'}
+      </div>`
+    : `<p class="muted">Pas de suivi de postes pour ce projet. Clique sur « Modifier » pour saisir les compteurs ou les relier à ton fichier Excel de suivi.</p>`;
+
+  const taskGroups = STATUSES.map((s) => {
+    const items = tasks.filter((t) => t.status === s.id).sort(sortByUrgency);
+    if (!items.length) return '';
+    return `<div class="ptask-group"><div class="ptask-title"><span class="dot" style="--c:${s.color}"></span>${s.label}<span class="count">${items.length}</span></div>
+      ${items.map((t) => taskLine(t)).join('')}</div>`;
+  }).join('');
+
+  el.innerHTML = `
+    <header class="page-head">
+      <div>
+        <a class="back" href="#/projets">${ic('back')}Projets</a>
+        <h1 class="ptitle"><i class="pdot big" style="--c:${p.color}"></i>${esc(p.name)} ${statusChip(p.status)}</h1>
+        ${p.description ? `<p class="sub pre">${esc(p.description)}</p>` : ''}
+        ${p.start_date || p.end_date ? `<p class="sub small">${p.start_date ? `Début : ${fmtShort(p.start_date)}` : ''}${p.start_date && p.end_date ? ' · ' : ''}${p.end_date ? `Fin prévue : ${fmtShort(p.end_date)}` : ''}</p>` : ''}
+      </div>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="editProject">${ic('edit')}Modifier</button>
+        <button type="button" class="btn primary" data-new-task>${ic('plus')}Tâche</button>
+      </div>
+    </header>
+    <div class="g-detail">
+      <div class="col">
+        <div class="card"><div class="card-head"><h3>Suivi des postes</h3>${pr && !c.total ? `<span class="muted">${pr.label}</span>` : ''}</div>${tracking}</div>
+        <div class="card">
+          <div class="card-head"><h3>Tâches du projet</h3><span class="muted">${plural(tasks.filter(isOpen).length, 'ouverte')}</span></div>
+          ${taskGroups || '<p class="muted">Aucune tâche rattachée.</p>'}
+          <form class="quick-add inline" id="projQuickAdd"><input name="title" placeholder="+ Ajouter une tâche à ce projet" autocomplete="off" maxlength="300"></form>
+        </div>
+      </div>
+      <div class="col">
+        <div class="card">
+          <div class="card-head"><h3>Journal de bord</h3></div>
+          <form id="logForm" class="log-form">
+            <div class="f-row"><label>Date<input type="date" name="date" value="${todayISO()}"></label></div>
+            <textarea name="text" rows="3" placeholder="Ce qui a été fait, décisions, points bloquants…" required></textarea>
+            <div class="f-actions"><button class="btn primary" type="submit">${ic('plus')}Ajouter</button></div>
+          </form>
+          <div class="log-list">
+            ${S.projectLog.map((l) => `<div class="log-item">
+                <div class="log-date">${cap(fmtDay(parseISO(l.date), { weekday: 'short', day: 'numeric', month: 'short' }))}</div>
+                <div class="log-text pre">${esc(l.text)}</div>
+                <button class="icon-btn" data-log-del="${l.id}" title="Supprimer">${ic('trash')}</button>
+              </div>`).join('') || '<p class="muted">Aucune note pour l\'instant.</p>'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function taskLine(t, showProject = false) {
+  const p = showProject && projById(t.project_id);
+  return `<div class="tline${t.status === 'done' ? ' done' : ''}" data-task="${t.id}">
+    <input type="checkbox" class="tcheck" data-toggle="${t.id}" ${t.status === 'done' ? 'checked' : ''} title="Marquer comme fait">
+    <span class="tline-title" style="--p:${PRIO[t.priority].color}">${esc(t.title)}</span>
+    <span class="tline-meta">
+      ${t.status === 'waiting' && t.waiting_for ? `<span class="meta wait${needsFollowUp(t) ? ' late' : ''}">${ic('hourglass')}${esc(t.waiting_for)}</span>` : ''}
+      ${t.status === 'waiting' && t.follow_up ? `<span class="meta${needsFollowUp(t) ? ' late' : ''}">relance ${fmtShort(t.follow_up)}</span>` : ''}
+      ${dueChip(t)}
+      ${p ? `<span class="meta proj"><i class="pdot" style="--c:${p.color}"></i>${esc(p.name)}</span>` : ''}
+    </span>
+  </div>`;
+}
+
+function openProjectForm(p = null) {
+  const v = p ? structuredClone(p) : { name: '', description: '', color: PROJECT_COLORS[S.projects.length % PROJECT_COLORS.length], status: 'active', start_date: '', end_date: '', counters: {}, excel: { path: '', sheet: '', cells: {} } };
+  const ex = v.excel || { cells: {} };
+  openModal(`
+    <div class="modal-head"><h2>${p ? 'Modifier le projet' : 'Nouveau projet'}</h2></div>
+    <form id="projectForm" class="wide">
+      <label>Nom<input name="name" required maxlength="120" value="${esc(v.name)}" placeholder="Ex. : Migration Windows 11"></label>
+      <div class="f-row"><label>Description<textarea name="description" rows="2" placeholder="Objectif, périmètre, contacts…">${esc(v.description)}</textarea></label></div>
+      <div class="f-row">
+        <label>Statut<select name="status">${Object.entries(PROJECT_STATUS).map(([k, l]) => `<option value="${k}" ${k === v.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Début<input type="date" name="start_date" value="${esc(v.start_date || '')}"></label>
+        <label>Fin prévue<input type="date" name="end_date" value="${esc(v.end_date || '')}"></label>
+      </div>
+      <h4>Couleur</h4>
+      <div class="swatches">${PROJECT_COLORS.map((c) => `<label><input type="radio" name="color" value="${c}" ${c === v.color ? 'checked' : ''}><span style="--c:${c}"></span></label>`).join('')}</div>
+
+      <details class="fold" ${Object.keys(v.counters || {}).length ? 'open' : ''}>
+        <summary>Suivi des postes <span class="muted">(optionnel)</span></summary>
+        <div class="f-row">${COUNTERS.map((k) => `<label>${k.label}<input type="number" min="0" name="c_${k.id}" value="${v.counters?.[k.id] ?? ''}"></label>`).join('')}</div>
+      </details>
+
+      <details class="fold" ${ex.path ? 'open' : ''}>
+        <summary>Lien avec ton fichier Excel <span class="muted">(optionnel)</span></summary>
+        <p class="hint">Le bouton « Synchroniser » lit ces cellules dans ton classeur (.xlsx ou .xlsm) et met à jour les compteurs. Le fichier n'est jamais modifié et peut rester ouvert par un collègue. Astuce : Maj + clic droit sur le fichier, puis « Copier en tant que chemin d'accès ».</p>
+        <label>Chemin du fichier<input name="x_path" value="${esc(ex.path || '')}" placeholder="\\\\serveur\\partage\\Informatique\\Avancement.xlsm"></label>
+        <div class="f-row"><label>Nom de la feuille<input name="x_sheet" value="${esc(ex.sheet || '')}" placeholder="Avancement"></label></div>
+        <div class="f-row">${COUNTERS.map((k) => `<label>Cellule « ${k.label} »<input name="x_${k.id}" value="${esc(ex.cells?.[k.id] || '')}" placeholder="ex. B4" maxlength="10"></label>`).join('')}</div>
+      </details>
+
+      <div class="f-actions split">
+        <div>${p ? `<button type="button" class="btn danger" id="delProject">${ic('trash')}Supprimer</button>` : ''}</div>
+        <div class="f-actions-r">
+          <button type="button" class="btn ghost" data-close>Annuler</button>
+          <button type="submit" class="btn primary">Enregistrer</button>
+        </div>
+      </div>
+    </form>`);
+  const f = $('#projectForm');
+  $('#delProject')?.addEventListener('click', async (e) => {
+    if (!armed(e.currentTarget, 'Confirmer (les tâches sont gardées)')) return;
+    try {
+      await api(`projects/${p.id}`, { method: 'DELETE' });
+      closeModal();
+      toast('Projet supprimé', 'ok');
+      location.hash = '#/projets';
+      refresh();
+    } catch (err) { fail(err); }
+  });
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const counters = {}, cells = {};
+    COUNTERS.forEach((k) => {
+      if (f[`c_${k.id}`].value !== '') counters[k.id] = Number(f[`c_${k.id}`].value);
+      if (f[`x_${k.id}`].value.trim()) cells[k.id] = f[`x_${k.id}`].value.trim();
+    });
+    const body = {
+      name: f.name.value, description: f.description.value, status: f.status.value,
+      color: f.color.value, start_date: f.start_date.value || null, end_date: f.end_date.value || null,
+      counters, excel: { path: f.x_path.value.trim(), sheet: f.x_sheet.value.trim(), cells },
+    };
+    try {
+      const res = p ? await api(`projects/${p.id}`, { method: 'PUT', body }) : await api('projects', { method: 'POST', body });
+      closeModal();
+      toast(p ? 'Projet modifié' : 'Projet créé', 'ok');
+      if (!p) location.hash = `#/projets/${res.id}`;
+      refresh();
+    } catch (err) { fail(err); }
+  });
+}
+
+/* ================================================================ Accueil */
+function renderHome() {
+  const h = new Date().getHours();
+  $('#greet').textContent = h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir';
+  $('#todayLabel').textContent = cap(fmtDay(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
+
+  const total = sumMin(S.cur);
+  const target = S.settings.weekly_target * 60;
+  const wk = $('#homeWeek');
+  wk.className = 'card home-week';
+  wk.innerHTML = `<h3>Cette semaine</h3>
+    <div class="big-num">${fmtH(total)} <small>/ ${fmtH(target)}</small></div>
+    ${progressHTML(total / target)}
+    <div class="chart compact">${chartHTML(mondayOf(new Date()), S.cur, true)}</div>`;
+
+  const urgent = S.tasks.filter((t) => isLate(t) || isDueToday(t)).sort(sortByUrgency);
+  const doing = S.tasks.filter((t) => t.status === 'doing' && !urgent.includes(t)).sort(sortByUrgency);
+  const todayList = [...urgent, ...doing].slice(0, 7);
+  $('#homeToday').innerHTML = `
+    <div class="card-head"><h3>À traiter</h3><a class="link" href="#/taches">Toutes les tâches</a></div>
+    ${urgent.length ? `<p class="small ${S.tasks.some(isLate) ? 'neg' : 'muted'}">${S.tasks.filter(isLate).length ? `${S.tasks.filter(isLate).length} en retard · ` : ''}${S.tasks.filter(isDueToday).length} pour aujourd'hui</p>` : ''}
+    ${todayList.map((t) => taskLine(t, true)).join('') || '<div class="empty-mini">Rien d\'urgent. Les tâches en retard, du jour et en cours apparaîtront ici.</div>'}`;
+
+  const waiting = S.tasks.filter((t) => t.status === 'waiting')
+    .sort((a, b) => (a.follow_up || '9999').localeCompare(b.follow_up || '9999'));
+  const due = waiting.filter(needsFollowUp).length;
+  $('#homeFollow').innerHTML = `
+    <div class="card-head"><h3>Relances</h3>${due ? `<span class="badge warn">${due} à relancer</span>` : ''}</div>
+    ${waiting.slice(0, 7).map((t) => taskLine(t, true)).join('') || '<div class="empty-mini">Aucune tâche en attente. Mets une tâche « En attente » avec une date de relance pour la voir ici.</div>'}`;
+
+  const active = S.projects.filter((p) => p.status === 'active');
+  $('#homeProjects').innerHTML = `
+    <div class="card-head"><h3>Projets actifs</h3><a class="link" href="#/projets">Tous les projets</a></div>
+    ${active.length ? `<div class="projects-grid mini">${active.map((p) => projectCard(p, true)).join('')}</div>`
+      : `<div class="empty-mini">Aucun projet actif. <a class="link" href="#/projets">Créer un projet</a></div>`}`;
+}
+
+/* ================================================================ Heures */
+function renderHours() {
+  const ws = S.weekStart, we = addDays(ws, 6);
+  const isCurrent = iso(ws) === iso(mondayOf(new Date()));
+  $('#weekLabel').textContent = `Semaine ${isoWeek(ws)} · du ${fmtDay(ws, { day: 'numeric', month: 'long' })} au ${fmtDay(we, { day: 'numeric', month: 'long', year: 'numeric' })}`;
+  $('#thisWeek').classList.toggle('on', isCurrent);
+
+  const daily = S.settings.daily_target * 60;
+  const weekly = S.settings.weekly_target * 60;
+  const todayMin = sumMin(byDate(S.cur, todayISO()));
+  const weekMin = sumMin(S.week);
+  const balance = weekMin - expectedToDate(ws);
+  const rest = weekly - weekMin;
+
+  $('#statToday').innerHTML = statHTML("Aujourd'hui", fmtH(todayMin), `/ ${fmtH(daily)}`,
+    todayMin >= daily ? 'Objectif du jour atteint' : `Encore ${fmtH(daily - todayMin)}`, todayMin / daily);
+  $('#statWeek').innerHTML = statHTML(isCurrent ? 'Cette semaine' : `Semaine ${isoWeek(ws)}`, fmtH(weekMin), `/ ${fmtH(weekly)}`,
+    rest > 0 ? `Reste ${fmtH(rest)}` : `${fmtH(-rest)} au-delà de l'objectif`, weekMin / weekly);
+  $('#statBalance').innerHTML = statHTML('Solde à date',
+    `<span class="${balance >= 0 ? 'pos' : 'neg'}">${balance >= 0 ? '+' : ''}${fmtH(balance)}</span>`, '',
+    `Attendu : ${fmtH(expectedToDate(ws))}`, null);
+
+  const mid = addDays(ws, 3);
+  $('#monthTotal').textContent = `${cap(fmtDay(mid, { month: 'long' }))} : ${fmtH(sumMin(S.month))}`;
+  $('#chart').innerHTML = chartHTML(ws, S.week);
+
+  const used = new Set(S.week.map((e) => e.type));
+  $('#legend').innerHTML = Object.entries(TYPES).filter(([k]) => used.has(k) || k === 'travail')
+    .map(([, t]) => `<span><i style="--c:${t.color}"></i>${t.label}</span>`).join('') +
+    `<span><i class="tl"></i>Objectif journalier</span>`;
+
+  renderDays();
+}
+
+function renderDays() {
+  const today = todayISO();
+  const html = [];
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(S.weekStart, i);
+    const day = iso(d);
+    const list = byDate(S.week, day);
+    if (!list.length && !isWorkDay(d)) continue;
+    const rows = list.map((e) => {
+      const live = S.timer.running && S.timer.entry.id === e.id;
+      const times = e.start
+        ? `${e.start} → ${e.end || (live ? '<span class="pulse"></span>en cours' : '…')}`
+        : '<span class="muted">Journée entière</span>';
+      return `<div class="row${live ? ' live' : ''}" data-id="${e.id}">
+        <span class="chip" style="--c:${TYPES[e.type].color}">${TYPES[e.type].label}</span>
+        <span class="times">${times}</span>
+        <span class="pause">${e.pause_min ? `pause ${e.pause_min} min` : ''}</span>
+        <span class="note" title="${esc(e.note)}">${esc(e.note)}</span>
+        <span class="dur">${fmtH(entryMinutes(e))}</span>
+        <span class="row-tools">
+          <button class="icon-btn" data-act="edit" title="Modifier">${ic('edit')}</button>
+          <button class="icon-btn" data-act="del" title="Supprimer">${ic('trash')}</button>
+        </span>
+      </div>`;
+    }).join('');
+    html.push(`<div class="card day${day === today ? ' today' : ''}" data-date="${day}">
+      <div class="day-head">
+        <div class="day-title">${cap(fmtDay(d))}${day === today ? '<span class="badge">Aujourd\'hui</span>' : ''}</div>
+        <div class="day-tools">
+          <span class="day-total">${list.length ? fmtH(sumMin(list)) : ''}</span>
+          <button class="icon-btn" data-act="template" title="Remplir avec la journée type">${ic('template')}</button>
+          <button class="icon-btn" data-act="add" title="Ajouter une entrée">${ic('plus')}</button>
+        </div>
+      </div>
+      ${list.length ? `<div class="rows">${rows}</div>` : '<div class="day-empty">Aucune entrée</div>'}
+    </div>`);
+  }
+  $('#days').innerHTML = html.join('');
+}
+
+function typeHint(type, hasTimes) {
+  if (type === 'recup') return "Une journée de récup compte 0 h : elle consomme ton solde d'heures.";
+  if (CREDITED.includes(type) && !hasTimes) return `Sans horaires, la journée compte pour ${fmtH(S.settings.daily_target * 60)} (objectif journalier).`;
+  if (CREDITED.includes(type)) return 'Laisse les horaires vides pour compter une journée complète.';
+  return '';
+}
+
+function openEntryForm(entry = null, defaults = {}) {
+  const e = entry || { date: todayISO(), type: 'travail', start: '', end: '', pause_min: 0, note: '', ...defaults };
+  const options = Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === e.type ? 'selected' : ''}>${t.label}</option>`).join('');
+  openModal(`
+    <div class="modal-head"><h2>${entry ? "Modifier l'entrée" : 'Nouvelle entrée'}</h2></div>
+    <form id="entryForm">
+      <div class="f-row">
+        <label>Date<input type="date" name="date" value="${esc(e.date)}" required></label>
+        <label>Type<select name="type">${options}</select></label>
+      </div>
+      <div class="f-row">
+        <label>Début<input type="time" name="start" value="${esc(e.start || '')}"></label>
+        <label>Fin<input type="time" name="end" value="${esc(e.end || '')}"></label>
+        <label>Pause (min)<input type="number" name="pause_min" min="0" step="5" value="${e.pause_min || 0}"></label>
+      </div>
+      <div class="f-row"><label>Note<textarea name="note" rows="2" placeholder="Ex. : intervention sur site, réunion migration…">${esc(e.note)}</textarea></label></div>
+      <p class="hint" id="typeHint" style="margin-top:10px"></p>
+      <div class="f-actions">
+        <button type="button" class="btn ghost" data-close>Annuler</button>
+        <button type="submit" class="btn primary">Enregistrer</button>
+      </div>
+    </form>`);
+  const f = $('#entryForm');
+  const updHint = () => { $('#typeHint').textContent = typeHint(f.type.value, !!f.start.value); };
+  f.addEventListener('input', updHint);
+  updHint();
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {
+      date: f.date.value, type: f.type.value,
+      start: f.start.value || null, end: f.end.value || null,
+      pause_min: Number(f.pause_min.value || 0), note: f.note.value.trim(),
+    };
+    if (body.end && !body.start) return toast('Indique une heure de début', 'err');
+    try {
+      if (entry) await api(`entries/${entry.id}`, { method: 'PUT', body });
+      else await api('entries', { method: 'POST', body });
+      closeModal();
+      toast(entry ? 'Entrée modifiée' : 'Entrée ajoutée', 'ok');
+      await refresh();
+    } catch (err) { fail(err); }
+  });
+}
+
+function openExport() {
+  const mid = addDays(S.weekStart, 3);
+  const from = iso(new Date(mid.getFullYear(), mid.getMonth(), 1));
+  const to = iso(new Date(mid.getFullYear(), mid.getMonth() + 1, 0));
+  openModal(`
+    <div class="modal-head"><h2>Exporter les heures</h2></div>
+    <p class="hint">Fichier CSV lisible directement dans Excel.</p>
+    <form id="exportForm">
+      <div class="f-row">
+        <label>Du<input type="date" name="from" value="${from}" required></label>
+        <label>Au<input type="date" name="to" value="${to}" required></label>
+      </div>
+      <div class="f-actions">
+        <button type="button" class="btn ghost" data-close>Annuler</button>
+        <button type="submit" class="btn primary">${ic('download')}Télécharger</button>
+      </div>
+    </form>`);
+  $('#exportForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    if (f.from.value > f.to.value) return toast('La date de début doit précéder la date de fin', 'err');
+    window.location.href = `/api/export.csv?from=${f.from.value}&to=${f.to.value}`;
+    closeModal();
+  });
+}
+
+async function applyTemplate(day) {
+  if (byDate(S.week, day).length) return toast('Cette journée contient déjà des entrées', 'err');
+  try {
+    for (const [start, end] of S.settings.schedule) {
+      await api('entries', { method: 'POST', body: { date: day, start, end, type: 'travail', pause_min: 0, note: '' } });
+    }
+    toast('Journée type ajoutée', 'ok');
+    await refresh();
+  } catch (e) { fail(e); }
+}
+
+/* ================================================================ Rapport hebdo */
+function buildReport() {
+  const ws = S.weekStart, we = addDays(ws, 6);
+  const from = iso(ws), to = iso(we);
+  const lines = [];
+  lines.push(`Rapport — semaine ${isoWeek(ws)} (du ${fmtDay(ws, { day: 'numeric', month: 'long' })} au ${fmtDay(we, { day: 'numeric', month: 'long', year: 'numeric' })})`);
+  lines.push('');
+  const weekMin = sumMin(S.week);
+  const bal = weekMin - expectedToDate(ws);
+  lines.push(`HEURES : ${fmtH(weekMin)} / ${fmtH(S.settings.weekly_target * 60)} (solde à date : ${bal >= 0 ? '+' : ''}${fmtH(bal)})`);
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i);
+    const list = byDate(S.week, iso(d));
+    if (!list.length) continue;
+    const types = [...new Set(list.map((e) => TYPES[e.type].label))].join(', ');
+    lines.push(`  - ${cap(fmtDay(d, { weekday: 'long', day: 'numeric' }))} : ${fmtH(sumMin(list))} (${types})`);
+  }
+  const pname = (t) => { const p = projById(t.project_id); return p ? `[${p.name}] ` : ''; };
+  const done = S.tasks.filter((t) => t.done_at && t.done_at.slice(0, 10) >= from && t.done_at.slice(0, 10) <= to);
+  const doing = S.tasks.filter((t) => t.status === 'doing');
+  const waiting = S.tasks.filter((t) => t.status === 'waiting');
+  const section = (title, list, extra = () => '') => {
+    lines.push('');
+    lines.push(`${title} (${list.length})`);
+    if (!list.length) lines.push('  - aucune');
+    list.forEach((t) => lines.push(`  - ${pname(t)}${t.title}${extra(t)}`));
+  };
+  section('TÂCHES TERMINÉES', done);
+  section('EN COURS', doing, (t) => (t.due_date ? ` — échéance ${fmtShort(t.due_date)}` : ''));
+  section('EN ATTENTE', waiting, (t) => (t.waiting_for ? ` — attente : ${t.waiting_for}` : ''));
+  const active = S.projects.filter((p) => p.status === 'active');
+  if (active.length) {
+    lines.push('');
+    lines.push('PROJETS');
+    active.forEach((p) => {
+      const pr = projectProgress(p);
+      lines.push(`  - ${p.name} : ${pr ? `${pr.label} (${pct(pr.ratio)})` : 'pas de suivi'}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+function openReport() {
+  const txt = buildReport();
+  openModal(`
+    <div class="modal-head"><h2>Rapport de la semaine</h2></div>
+    <p class="hint">Semaine affichée dans l'onglet Heures. Tu peux modifier le texte avant de le copier dans un mail ou un compte rendu.</p>
+    <textarea class="report" id="reportText" rows="18">${esc(txt)}</textarea>
+    <div class="f-actions">
+      <button type="button" class="btn ghost" data-close>Fermer</button>
+      <button type="button" class="btn primary" id="copyReport">${ic('copy')}Copier</button>
+    </div>`);
+  $('#copyReport').addEventListener('click', async () => {
+    const ta = $('#reportText');
+    try { await navigator.clipboard.writeText(ta.value); }
+    catch (e) { ta.select(); document.execCommand('copy'); }
+    toast('Rapport copié dans le presse-papiers', 'ok');
+  });
+}
+
+/* ================================================================ Paramètres */
+function renderSettings() {
+  const f = $('#settingsForm');
+  const s = S.settings;
+  f.weekly_target.value = s.weekly_target;
+  f.daily_target.value = s.daily_target;
+  const [m = ['', ''], a = ['', '']] = s.schedule;
+  [f.m_start.value, f.m_end.value, f.a_start.value, f.a_end.value] = [m[0], m[1], a[0], a[1]];
+  $('#dayPick').innerHTML = DAY_LETTER.map((l, i) =>
+    `<label title="${DAY_SHORT[i]}"><input type="checkbox" value="${i + 1}" ${s.work_days.includes(i + 1) ? 'checked' : ''}><span>${l}</span></label>`).join('');
+  api('info').then((info) => {
+    S.info = info;
+    $('#dbPath').textContent = info.db_path;
+    $('#backupDir').textContent = info.backup_dir;
+    $('#backupInfo').textContent = info.backups ? `(${plural(info.backups, 'sauvegarde')}, dernière : ${info.last_backup})` : '';
+    $('#versionLabel').textContent = `Bureau version ${info.version}`;
+    $('#updateRepo').textContent = info.update_repo ? `github.com/${info.update_repo}` : 'Aucun dépôt configuré';
+    $('#checkUpdateBtn').disabled = !info.update_repo;
+    if (S.update) renderUpdateStatus(S.update);
+  }).catch(() => {});
+}
+
+function waitForRestart(version) {
+  openModal(`<div class="restart"><div class="spinner"></div><h2>Installation de la version ${esc(version)}</h2><p class="muted">Redémarrage en cours, la page va se recharger toute seule…</p></div>`);
+  const t0 = Date.now();
+  const poll = async () => {
+    try {
+      const info = await api('info');
+      if (info.version === version) { location.reload(); return; }
+    } catch (e) { /* serveur en cours de redémarrage */ }
+    if (Date.now() - t0 > 30000) {
+      $('#modalBox').innerHTML = '<div class="restart"><h2>Le redémarrage prend du temps</h2><p class="muted">Relance Bureau avec lancer.bat. La nouvelle version est déjà installée.</p></div>';
+      return;
+    }
+    setTimeout(poll, 1000);
+  };
+  setTimeout(poll, 1500);
+}
+
+async function installUpdate() {
+  const file = $('#updateFile').files[0];
+  if (!file) return;
+  const btn = $('#updateBtn');
+  btn.disabled = true;
+  try {
+    const res = await api('update', { method: 'POST', raw: { type: 'application/zip', data: file } });
+    waitForRestart(res.version);
+  } catch (e) { fail(e); btn.disabled = false; }
+}
+
+function renderUpdateStatus(rel) {
+  const box = $('#updateStatus');
+  if (!rel.newer) {
+    box.innerHTML = `<div class="update-box"><h4>Tu as la dernière version (${esc(rel.current)})</h4><p class="muted small">Dernière publication : ${esc(rel.latest)}${rel.published_at ? `, le ${fmtDateTime(rel.published_at)}` : ''}</p></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="update-box new">
+    <h4>Version ${esc(rel.latest)} disponible</h4>
+    <p class="muted small">Tu as la ${esc(rel.current)}${rel.published_at ? ` · publiée le ${fmtDateTime(rel.published_at)}` : ''}</p>
+    ${rel.notes ? `<div class="notes">${esc(rel.notes)}</div>` : ''}
+    <div class="f-actions"><button class="btn primary" type="button" id="installGithubBtn">${ic('download')}Installer la ${esc(rel.latest)}</button></div>
+  </div>`;
+  $('#installGithubBtn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.classList.add('spinning');
+    try {
+      const res = await api('update/github', { method: 'POST' });
+      waitForRestart(res.version);
+    } catch (err) { fail(err); btn.disabled = false; btn.classList.remove('spinning'); }
+  });
+}
+
+async function checkUpdate({ silent = false } = {}) {
+  const btn = $('#checkUpdateBtn');
+  if (!silent) { btn.disabled = true; btn.classList.add('spinning'); }
+  try {
+    const rel = await api('update/check');
+    S.update = rel;
+    $('#navUpdate').hidden = !rel.newer;
+    if (!silent) renderUpdateStatus(rel);
+    else if (rel.newer) toast(`Nouvelle version ${rel.latest} disponible (Paramètres)`);
+    try { localStorage.setItem('bureau-update-check', todayISO()); } catch (e) { /* ignore */ }
+  } catch (e) {
+    if (!silent) $('#updateStatus').innerHTML = `<div class="update-box"><h4>Vérification impossible</h4><p class="muted small">${esc(e.message)}</p></div>`;
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('spinning');
+  }
+}
+
+/* ================================================================ Rendu global */
+function renderNavBadge() {
+  const n = S.tasks.filter((t) => isLate(t) || isDueToday(t)).length;
+  const b = $('#navTaskCount');
+  b.hidden = !n;
+  b.textContent = n;
+  b.classList.toggle('hot', S.tasks.some(isLate));
+}
+
+function render() {
+  if (!S.settings) return;
+  renderTimers();
+  renderNavBadge();
+  if (S.page === 'accueil') renderHome();
+  if (S.page === 'heures') renderHours();
+  if (S.page === 'taches') renderTasks();
+  if (S.page === 'projets') renderProjects();
+}
+
+/* ================================================================ Modale */
+function openModal(html) {
+  $('#modalBox').innerHTML = html;
+  $('#modal').hidden = false;
+  const first = $('input:not([type=checkbox]):not([type=radio]), select, textarea', $('#modalBox'));
+  if (first) first.focus();
+}
+function closeModal() { $('#modal').hidden = true; $('#modalBox').innerHTML = ''; }
+
+/* ================================================================ Navigation */
+async function route() {
+  const [page, sub] = location.hash.replace('#/', '').split('/');
+  S.page = $(`#page-${page}`) ? page : 'accueil';
+  S.projectId = S.page === 'projets' && sub ? Number(sub) : null;
+  $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${S.page}`));
+  $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.page === S.page));
+  if (S.page === 'parametres' && S.settings) renderSettings();
+  if (S.projectId) {
+    S.projectLog = [];
+    try { S.projectLog = await api(`projects/${S.projectId}/log`); } catch (e) { fail(e); }
+  }
+  render();
+  window.scrollTo(0, 0);
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.body.classList.add('theme-anim');
+  html.dataset.theme = next;
+  try { localStorage.setItem('bureau-theme', next); } catch (e) { /* stockage indisponible */ }
+  setTimeout(() => document.body.classList.remove('theme-anim'), 350);
+}
+
+/* ================================================================ Événements */
+function bind() {
+  window.addEventListener('hashchange', route);
+  $('#themeToggle').addEventListener('click', toggleTheme);
+
+  // Délégation globale
+  document.addEventListener('click', (ev) => {
+    const tgt = ev.target;
+    const timerBtn = tgt.closest('[data-timer-act]');
+    if (timerBtn) return timerAct(timerBtn.dataset.timerAct);
+    if (tgt.closest('[data-close]') || tgt.id === 'modal') return closeModal();
+    if (tgt.closest('[data-new-task]')) return openTaskForm();
+    if (tgt.closest('[data-report]')) return openReport();
+    if (tgt.closest('[data-new-project]')) return openProjectForm();
+    if (tgt.closest('[data-show-done]')) { S.showAllDone = true; return render(); }
+
+    const toggle = tgt.closest('[data-toggle]');
+    if (toggle) {
+      const t = taskById(Number(toggle.dataset.toggle));
+      saveTask(t.id, { status: toggle.checked ? 'done' : 'todo' }, { silent: true });
+      if (toggle.checked) toast('Tâche terminée', 'ok');
+      return;
+    }
+    const calNav = tgt.closest('[data-cal]');
+    if (calNav) {
+      const n = Number(calNav.dataset.cal);
+      const m = S.calMonth;
+      S.calMonth = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1);
+      return renderTasks();
+    }
+    const taskEl = tgt.closest('[data-task]');
+    if (taskEl && !tgt.closest('input, button')) return openTaskForm(taskById(Number(taskEl.dataset.task)));
+    const cell = tgt.closest('.cal-cell');
+    if (cell) return openTaskForm(null, { due_date: cell.dataset.date });
+
+    const logDel = tgt.closest('[data-log-del]');
+    if (logDel) {
+      if (!armed(logDel, 'Supprimer ?')) return;
+      return api(`log/${logDel.dataset.logDel}`, { method: 'DELETE' }).then(refresh).catch(fail);
+    }
+    if (tgt.closest('#editProject')) return openProjectForm(projById(S.projectId));
+    if (tgt.closest('#newProject')) return openProjectForm();
+    if (tgt.closest('#syncBtn')) return syncProject(tgt.closest('#syncBtn'));
+  });
+
+  // Ajouts rapides (kanban et page projet) + journal
+  document.addEventListener('submit', async (ev) => {
+    const qa = ev.target.closest('.quick-add');
+    if (qa) {
+      ev.preventDefault();
+      const title = qa.title.value.trim();
+      if (!title) return;
+      const body = { title, status: qa.dataset.status || 'todo' };
+      if (qa.id === 'projQuickAdd') body.project_id = S.projectId;
+      else if (S.filter.project && S.filter.project !== 'none') body.project_id = Number(S.filter.project);
+      try {
+        await api('tasks', { method: 'POST', body });
+        await refresh();
+        const again = qa.id === 'projQuickAdd' ? $('#projQuickAdd input') : $(`.quick-add[data-status="${body.status}"] input`);
+        again?.focus();
+      } catch (e) { fail(e); }
+      return;
+    }
+    if (ev.target.id === 'logForm') {
+      ev.preventDefault();
+      const f = ev.target;
+      try {
+        await api(`projects/${S.projectId}/log`, { method: 'POST', body: { date: f.date.value, text: f.text.value } });
+        toast('Note ajoutée', 'ok');
+        await refresh();
+      } catch (e) { fail(e); }
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    const modalOpen = !$('#modal').hidden;
+    if (ev.key === 'Escape' && modalOpen) return closeModal();
+    if (modalOpen && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+      $('#modalBox form')?.requestSubmit();
+      return;
+    }
+    const typing = ev.target.closest('input, textarea, select, [contenteditable]');
+    if (!modalOpen && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'n') {
+      ev.preventDefault();
+      openTaskForm();
+    }
+  });
+
+  // Heures
+  $('#prevWeek').addEventListener('click', () => { S.weekStart = addDays(S.weekStart, -7); refresh(); });
+  $('#nextWeek').addEventListener('click', () => { S.weekStart = addDays(S.weekStart, 7); refresh(); });
+  $('#thisWeek').addEventListener('click', () => { S.weekStart = mondayOf(new Date()); refresh(); });
+  $('#addEntry').addEventListener('click', () => {
+    const today = todayISO();
+    const inWeek = today >= iso(S.weekStart) && today <= iso(addDays(S.weekStart, 6));
+    openEntryForm(null, { date: inWeek ? today : iso(S.weekStart), start: inWeek ? nowHM() : '' });
+  });
+  $('#exportBtn').addEventListener('click', openExport);
+  $('#days').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-act]');
+    if (!btn) return;
+    const day = btn.closest('.day').dataset.date;
+    const row = btn.closest('.row');
+    const entry = row && S.week.find((e) => e.id === Number(row.dataset.id));
+    switch (btn.dataset.act) {
+      case 'add': openEntryForm(null, { date: day }); break;
+      case 'template': applyTemplate(day); break;
+      case 'edit': openEntryForm(entry); break;
+      case 'del':
+        if (!armed(btn, 'Supprimer ?')) return;
+        try { await api(`entries/${entry.id}`, { method: 'DELETE' }); toast('Entrée supprimée', 'ok'); refresh(); } catch (e) { fail(e); }
+        break;
+    }
+  });
+
+  // Tâches
+  $('#viewKanban').addEventListener('click', () => setTaskView('kanban'));
+  $('#viewCal').addEventListener('click', () => setTaskView('calendar'));
+  $('#taskSearch').addEventListener('input', (e) => { S.filter.q = e.target.value; renderTasks(); });
+  $('#filterProject').addEventListener('change', (e) => { S.filter.project = e.target.value; renderTasks(); });
+  $('#filterPrio').addEventListener('change', (e) => { S.filter.prio = e.target.value; renderTasks(); });
+  bindTaskDnD();
+
+  // Paramètres
+  $('#settingsForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const schedule = [[f.m_start.value, f.m_end.value], [f.a_start.value, f.a_end.value]].filter(([a, b]) => a && b);
+    const work_days = $$('#dayPick input:checked').map((i) => Number(i.value));
+    try {
+      S.settings = await api('settings', { method: 'PUT', body: {
+        weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), schedule, work_days,
+      } });
+      toast('Paramètres enregistrés', 'ok');
+    } catch (e) { fail(e); }
+  });
+  $('#updateFile').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    $('#updateFileName').textContent = file ? file.name : 'Choisir un fichier .zip…';
+    $('#updateBtn').disabled = !file;
+  });
+  $('#updateBtn').addEventListener('click', installUpdate);
+  $('#checkUpdateBtn').addEventListener('click', () => checkUpdate());
+  $('#backupBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('backup', { method: 'POST' });
+      toast(`Sauvegarde créée : ${res.path.split(/[\\/]/).pop()}`, 'ok');
+      renderSettings();
+    } catch (e) { fail(e); }
+  });
+  $('#shutdownBtn').addEventListener('click', async (ev) => {
+    if (!armed(ev.currentTarget, "Confirmer l'arrêt")) return;
+    try {
+      await api('shutdown', { method: 'POST' });
+      document.body.innerHTML = '<main style="display:grid;place-items:center;height:100vh"><div class="card" style="text-align:center"><h2>Serveur arrêté</h2><p class="muted" style="margin-top:8px">Tu peux fermer cette fenêtre. Relance avec lancer.bat.</p></div></main>';
+    } catch (e) { fail(e); }
+  });
+}
+
+function setTaskView(v) {
+  S.taskView = v;
+  try { localStorage.setItem('bureau-task-view', v); } catch (e) { /* ignore */ }
+  renderTasks();
+}
+
+async function syncProject(btn) {
+  btn.disabled = true;
+  btn.classList.add('spinning');
+  try {
+    await api(`projects/${S.projectId}/sync`, { method: 'POST' });
+    toast('Compteurs mis à jour depuis Excel', 'ok');
+    await refresh();
+  } catch (e) { fail(e); btn.disabled = false; btn.classList.remove('spinning'); }
+}
+
+/* ================================================================ Boucle */
+let tickCount = 0;
+function tick() {
+  if (S.timer.running) {
+    const txt = fmtClock(timerSeconds());
+    $$('[data-elapsed]').forEach((el) => { el.textContent = txt; });
+    // Toutes les 30 s, on met à jour les totaux d'heures (sans toucher à une modale ouverte)
+    if (++tickCount % 30 === 0 && !S.timer.paused && (S.page === 'heures' || S.page === 'accueil') && S.drag == null) render();
+  }
+}
+
+/* ================================================================ Démarrage */
+(async function init() {
+  hydrateIcons();
+  bind();
+  try {
+    S.settings = await api('settings');
+    await refresh();
+  } catch (e) { fail(e); }
+  await route();
+  setInterval(tick, 1000);
+  // Vérification discrète des mises à jour, une fois par jour
+  let last = null;
+  try { last = localStorage.getItem('bureau-update-check'); } catch (e) { /* ignore */ }
+  if (last !== todayISO()) api('info').then((i) => { if (i.update_repo) checkUpdate({ silent: true }); }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+})();

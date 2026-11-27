@@ -1,0 +1,8 @@
+data/
+backups/
+config.json
+bureau.log
+anciennes_versions/
+static.new/
+__pycache__/
+*.pyc
