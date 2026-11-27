@@ -45,9 +45,8 @@ log = logging.getLogger("bureau")
 
 
 # =========================================================================== config
-# Depot GitHub ou sont publiees les nouvelles versions (release avec un fichier bureau.zip)
+# Depot GitHub ou sont publiees les nouvelles versions (la version est lue dans app.py, branche main)
 DEFAULT_UPDATE_REPO = "Leousse/PRO-DESKTOP"
-UPDATE_ASSET = "bureau.zip"
 
 def load_config():
     cfg = {"port": 8765, "db_path": str(BASE / "data" / "bureau.db"), "open_window": True,
@@ -736,7 +735,7 @@ def gh_request(url, accept="application/vnd.github+json", limit=20_000_000):
             data = r.read(limit + 1)
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            raise ApiError(502, "Aucune version trouvée sur GitHub (dépôt privé sans jeton, ou pas encore de release)")
+            raise ApiError(502, "Dépôt ou fichier introuvable sur GitHub (dépôt privé sans jeton ?)")
         if e.code in (401, 403):
             raise ApiError(502, f"GitHub refuse l'accès ({e.code}) : vérifie le jeton, ou réessaie dans une heure")
         raise ApiError(502, f"GitHub a répondu avec l'erreur {e.code}")
@@ -753,17 +752,25 @@ def version_tuple(v):
 
 
 def latest_release():
+    """Lit la version ecrite dans app.py sur la branche main du depot (pas besoin de release GitHub)."""
     repo = (CFG.get("update_repo") or "").strip()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise ApiError(400, "Aucun dépôt GitHub de mise à jour n'est configuré")
-    rel = json.loads(gh_request(f"https://api.github.com/repos/{repo}/releases/latest"))
-    tag = (rel.get("tag_name") or "").lstrip("vV")
-    asset = next((a for a in rel.get("assets", []) if a.get("name") == UPDATE_ASSET), None)
+    api_url = f"https://api.github.com/repos/{repo}"
+    src = gh_request(f"{api_url}/contents/app.py?ref=main", accept="application/vnd.github.raw")
+    m = re.search(rb'^VERSION = "([^"]+)"', src, re.M)
+    if not m:
+        raise ApiError(502, "Version introuvable dans le dépôt")
+    latest = m.group(1).decode()
+    notes = ""
+    try:
+        notes = json.loads(gh_request(f"{api_url}/commits/main"))["commit"]["message"].split("\n\nCo-Authored")[0]
+    except (ApiError, KeyError, ValueError):
+        pass
     return {
-        "current": VERSION, "latest": tag, "newer": version_tuple(tag) > version_tuple(VERSION),
-        "name": rel.get("name") or tag, "notes": rel.get("body") or "",
-        "published_at": rel.get("published_at"), "html_url": rel.get("html_url"),
-        "asset_url": asset["url"] if asset else None, "repo": repo,
+        "current": VERSION, "latest": latest, "newer": version_tuple(latest) > version_tuple(VERSION),
+        "name": latest, "notes": notes, "published_at": None, "html_url": f"https://github.com/{repo}",
+        "asset_url": f"{api_url}/zipball/main", "repo": repo,
     }
 
 
@@ -1083,9 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
                 rel = latest_release()
                 if not rel["newer"]:
                     raise ApiError(409, f"Tu as déjà la dernière version ({VERSION})")
-                if not rel["asset_url"]:
-                    raise ApiError(502, f"La version {rel['latest']} n'a pas de fichier {UPDATE_ASSET}")
-                data = gh_request(rel["asset_url"], accept="application/octet-stream")
+                data = gh_request(rel["asset_url"], accept="application/vnd.github+json")
                 new_version = apply_update(data)
                 self._json(200, {"ok": True, "version": new_version})
                 RESTART = True
