@@ -68,6 +68,7 @@ const PATHS = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/>',
   flag: '<path d="M5 21V4h11l-2 4 2 4H5"/>',
+  chart: '<path d="M4 20h16M7 20v-7M12 20V5M17 20v-10"/>',
 };
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${PATHS[n] || ''}</svg>`;
 
@@ -163,6 +164,8 @@ const S = {
   drag: null,
   update: null,
   rdv: null, rdvError: '', rdvAt: 0, rdvLoading: false,
+  av: null, avError: '', avAt: 0, avLoading: false, avCol: {},
+  avF: { period: 'all', type: '', status: '', service: '', tech: '', q: '' },
 };
 try { S.taskView = localStorage.getItem('bureau-task-view') || 'kanban'; } catch (e) { /* ignore */ }
 
@@ -1256,6 +1259,271 @@ function render() {
   if (S.page === 'heures') renderHours();
   if (S.page === 'taches') renderTasks();
   if (S.page === 'projets') renderProjects();
+  if (S.page === 'avancement') renderAv();
+}
+
+/* ================================================================ Avancement (toute la feuille + graphiques) */
+const normS = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const fmtNum = (n, d = 1) => { const r = Math.round(n * 10 ** d) / 10 ** d; return String(r).replace('.', ','); };
+const AV_PERIODS = [['all', 'Toute la période'], ['upcoming', "À partir d'aujourd'hui"], ['past', 'Passés'], ['week', 'Cette semaine'], ['next7', '7 prochains jours']];
+const AV_BLANK = 'Non renseigné';
+
+async function loadAv({ force = false } = {}) {
+  if (S.avLoading || (!force && S.av && Date.now() - S.avAt < 60000)) { if (S.page === 'avancement') renderAv(); return; }
+  S.avLoading = true;
+  if (S.page === 'avancement') renderAv();
+  try {
+    S.av = await api('avancement');
+    S.avError = '';
+    S.avColors = {};
+  } catch (e) {
+    S.avError = e.message;
+  } finally {
+    S.avLoading = false;
+    S.avAt = Date.now();
+    if (S.page === 'avancement') renderAv();
+  }
+}
+
+/* ---- briques de graphique (HTML/CSS, texte jamais coupé, couleurs = variables du thème) */
+function hbars(rows, { max, fmt = (v) => v, color = 'var(--s1)' } = {}) {
+  const m = max || Math.max(1, ...rows.map((r) => r.value));
+  return `<div class="hb">${rows.map((r) => `<div class="hb-row" data-tip="${esc(r.label)} : ${esc(fmt(r.value))}">
+    <span class="hb-l">${esc(r.label)}</span><span class="hb-t"><i style="width:${Math.max(0, Math.min(100, (r.value / m) * 100))}%;--c:${color}"></i></span><span class="hb-v">${esc(fmt(r.value))}</span></div>`).join('')}</div>`;
+}
+
+function donut(rows, centerLabel) {
+  const total = rows.reduce((a, r) => a + r.value, 0) || 1;
+  const R = 56, C = 2 * Math.PI * R;
+  let start = 0;
+  const segs = rows.map((r) => {
+    const len = (r.value / total) * C;
+    const s = `<circle class="seg" cx="75" cy="75" r="${R}" style="--c:${r.color}" stroke-dasharray="${Math.max(len - (rows.length > 1 ? 2 : 0), 0.5)} ${C}" stroke-dashoffset="${-start}" data-tip="${esc(r.label)} : ${r.value} (${Math.round((r.value / total) * 100)} %)"/>`;
+    start += len;
+    return s;
+  }).join('');
+  return `<div class="donut-wrap">
+    <svg class="donut" viewBox="0 0 150 150" role="img" aria-label="${esc(centerLabel)}"><g transform="rotate(-90 75 75)">${segs}</g>
+      <text class="c" x="75" y="77" text-anchor="middle">${total === 1 && !rows.length ? 0 : rows.reduce((a, r) => a + r.value, 0)}</text><text class="l" x="75" y="95" text-anchor="middle">${esc(centerLabel)}</text></svg>
+    <div class="dleg">${rows.map((r) => `<div><i style="--c:${r.color}"></i><span>${esc(r.label)}</span><b>${r.value}</b><em>${Math.round((r.value / total) * 100)} %</em></div>`).join('')}</div></div>`;
+}
+
+/* ---- tableaux de synthèse du haut de la feuille */
+function avTableHtml(t) {
+  const head = t.has_header ? `<thead><tr>${t.header.map((h, i) => `<th class="${t.numeric.includes(i) ? 'n' : ''}">${esc(h)}</th>`).join('')}</tr></thead>` : '';
+  const rows = t.rows.map((r) => `<tr class="${r.total ? 'total' : ''}">${r.cells.map((c) => (c.k === 'pct' && c.n != null
+    ? `<td class="pct"><span class="pbar" style="width:${Math.max(0, Math.min(100, c.n))}%"></span><b>${esc(c.v)}</b></td>`
+    : `<td class="${c.n != null ? 'n' : ''}">${esc(c.v)}</td>`)).join('')}</tr>`).join('');
+  return `<div class="av-table-wrap"><table class="av-table">${head}<tbody>${rows}</tbody></table></div>
+    ${t.truncated ? `<p class="muted small">Affichage limité aux 400 premières lignes sur ${t.total_rows}.</p>` : ''}`;
+}
+
+function avStats(t) {
+  if (!t.has_header) return null;
+  const body = t.rows.filter((r) => !r.total);
+  const total = t.rows.find((r) => r.total);
+  if (!body.length) return null;
+  const nums = t.numeric.filter((i) => i > 0);
+  const isPct = (i) => { const cs = body.map((r) => r.cells[i]).filter((c) => c.n != null); return cs.length && cs.filter((c) => c.k === 'pct').length * 2 >= cs.length; };
+  const pctCols = nums.filter(isPct);
+  const numCols = nums.filter((i) => !pctCols.includes(i));
+  const wCol = numCols.find((i) => normS(t.header[i]).includes('poste'));
+  const sum = (i) => body.reduce((a, r) => a + (r.cells[i].n || 0), 0);
+  const tiles = numCols.slice(0, 4).map((i) => {
+    const tn = total && total.cells[i].n != null ? total.cells[i].n : sum(i);
+    return { label: t.header[i], value: fmtNum(tn, 2), pct: null };
+  });
+  const weighted = pctCols.slice(0, 8).map((i, k) => {
+    let num = 0, den = 0;
+    body.forEach((r) => { const c = r.cells[i]; if (c.n == null) return; const w = wCol != null ? (r.cells[wCol].n || 0) : 1; num += c.n * w; den += w; });
+    return { label: t.header[i], value: den ? num / den : 0, pct: true, k };
+  });
+  return { body, numCols, pctCols, wCol, tiles, weighted };
+}
+
+function avTableSection(t) {
+  const st = avStats(t);
+  let tiles = '', charts = '';
+  if (st) {
+    tiles = `<div class="av-tiles">${st.tiles.map((x) => `<div class="av-tile"><div class="k">${esc(x.label)}</div><div class="v">${esc(x.value)}</div></div>`).join('')}
+      ${st.weighted.map((x) => `<div class="av-tile" data-tip="${st.wCol != null ? 'Moyenne pondérée par le nombre de postes de chaque ligne' : 'Moyenne simple des lignes'}"><div class="k">${esc(x.label)}</div><div class="v">${fmtNum(x.value)}<small>%</small></div><div class="meter"><i style="width:${Math.min(100, x.value)}%;--c:var(--s${x.k + 1})"></i></div></div>`).join('')}</div>`;
+    const cols = [...st.pctCols, ...st.numCols];
+    if (st.body.length >= 2 && cols.length) {
+      const sel = cols.includes(S.avCol[t.id]) ? S.avCol[t.id] : cols[0];
+      const isP = st.pctCols.includes(sel);
+      const rows = st.body.filter((r) => r.cells[sel].n != null).map((r) => ({ label: r.cells[0].v || '—', value: r.cells[sel].n })).sort((a, b) => b.value - a.value);
+      const chips = cols.length > 1 ? `<div class="seg" style="flex-wrap:wrap">${cols.map((i) => `<button type="button" class="${i === sel ? 'on' : ''}" data-av-col="${t.id}:${i}">${esc(t.header[i])}</button>`).join('')}</div>` : '';
+      const one = `<div class="card"><div class="card-head"><h3>${esc(t.header[sel])} par ${esc((t.header[0] || 'ligne').toLowerCase())}</h3>${chips}</div>
+        ${hbars(rows, { max: isP ? 100 : 0, fmt: (v) => (isP ? `${fmtNum(v)} %` : fmtNum(v, 2)) })}</div>`;
+      let multi = '';
+      const mc = st.pctCols.slice(0, 8);
+      if (mc.length >= 2) {
+        multi = `<div class="card"><div class="card-head"><h3>Comparatif par ${esc((t.header[0] || 'ligne').toLowerCase())}</h3></div>
+          <div class="legend">${mc.map((i, k) => `<span style="--c:var(--s${k + 1})">${esc(t.header[i])}</span>`).join('')}</div>
+          <div class="hb-multi">${st.body.map((r) => `<span class="hb-l">${esc(r.cells[0].v || '—')}</span><span class="hb-t">${mc.map((i, k) => `<i style="width:${Math.max(0, Math.min(100, r.cells[i].n || 0))}%;--c:var(--s${k + 1})" data-tip="${esc(r.cells[0].v)} · ${esc(t.header[i])} : ${esc(r.cells[i].v)}"></i>`).join('')}</span>`).join('')}</div></div>`;
+      }
+      charts = `<div class="av-grid" style="margin-top:14px">${one}${multi}</div>`;
+    }
+  }
+  return `<div class="av-sec"><h2>${esc(t.title || 'Synthèse')}</h2>${tiles}
+    <div class="card" style="padding:14px">${avTableHtml(t)}</div>${charts}</div>`;
+}
+
+/* ---- RDV du CALENDRIER : filtres + graphiques */
+function avColorMap(field) {
+  S.avColors = S.avColors || {};
+  if (S.avColors[field]) return S.avColors[field];
+  const counts = {};
+  S.av.rdv.forEach((i) => { const k = i[field] || ''; counts[k] = (counts[k] || 0) + 1; });
+  const order = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  const map = {};
+  order.forEach((k, n) => { map[k] = k && n < 8 ? `var(--s${n + 1})` : 'var(--s-other)'; });
+  S.avColors[field] = map;
+  return map;
+}
+
+function avFiltered() {
+  const f = S.avF, today = todayISO();
+  const mon = iso(mondayOf(new Date())), sun = iso(addDays(parseISO(mon), 6)), in7 = iso(addDays(new Date(), 7));
+  const q = normS(f.q);
+  return S.av.rdv.filter((i) => {
+    if (f.period === 'upcoming' && i.date < today) return false;
+    if (f.period === 'past' && i.date >= today) return false;
+    if (f.period === 'week' && (i.date < mon || i.date > sun)) return false;
+    if (f.period === 'next7' && (i.date < today || i.date > in7)) return false;
+    if (f.type && i.type !== f.type) return false;
+    if (f.status && i.status !== f.status) return false;
+    if (f.service && i.service !== f.service) return false;
+    if (f.tech && i.tech !== f.tech) return false;
+    if (q && !normS(`${i.pc} ${i.person} ${i.service} ${i.type} ${i.tech} ${i.status}`).includes(q)) return false;
+    return true;
+  });
+}
+
+function countBy(items, field, limit = 8) {
+  const c = {};
+  items.forEach((i) => { const k = i[field] || AV_BLANK; c[k] = (c[k] || 0) + 1; });
+  let rows = Object.entries(c).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  if (rows.length > limit) {
+    const rest = rows.slice(limit - 1);
+    rows = [...rows.slice(0, limit - 1), { label: `Autres (${rest.length})`, value: rest.reduce((a, r) => a + r.value, 0) }];
+  }
+  return rows;
+}
+
+function daysChart(items) {
+  if (!items.length) return '<div class="empty-mini">Aucun RDV pour ces filtres.</div>';
+  const per = {};
+  items.forEach((i) => { per[i.date] = (per[i.date] || 0) + 1; });
+  const keys = Object.keys(per).sort();
+  let a = parseISO(keys[0]), b = parseISO(keys[keys.length - 1]);
+  let windowed = false;
+  if ((b - a) / 864e5 > 61) {
+    windowed = true;
+    a = new Date(Math.max(a, addDays(new Date(), -21)));
+    b = new Date(Math.min(b, addDays(a, 61)));
+  }
+  const days = [];
+  for (let d = a; d <= b; d = addDays(d, 1)) {
+    const k = iso(d), wk = d.getDay() === 0 || d.getDay() === 6;
+    if (wk && !per[k]) continue;
+    days.push({ d, k, n: per[k] || 0 });
+  }
+  const max = Math.max(1, ...days.map((x) => x.n)), today = todayISO();
+  const cols = days.map((x) => {
+    const wd = fmtDay(x.d, { weekday: 'short' });
+    const label = x.n ? `${x.n} RDV` : 'aucun RDV';
+    return `<div class="col${x.k === today ? ' today' : ''}${x.k < today ? ' past' : ''}${x.n ? '' : ' zero'}${x.d.getDay() === 1 ? ' sep' : ''}" data-tip="${esc(cap(fmtDay(x.d)))}\n${label}">
+      <div class="plot"><div style="display:flex;flex-direction:column;align-items:center;width:100%;justify-content:flex-end;height:100%">
+      ${x.n && (x.n === max || x.k === today) ? `<span class="cv">${x.n}</span>` : ''}<i style="height:${(x.n / max) * (x.n === max || x.k === today ? 86 : 100)}%"></i></div></div>
+      <span class="cl">${x.d.getDate()}<br>${esc(wd.charAt(0).toUpperCase())}</span></div>`;
+  }).join('');
+  return `<div class="cols" style="--n:${days.length}">${cols}</div>
+    <p class="muted small" style="margin:8px 0 0">Du ${fmtShort(iso(a))} au ${fmtShort(iso(b))} · jours sans RDV du week-end masqués · jours passés en teinte atténuée${windowed ? ' · fenêtre autour d\'aujourd\'hui (période plus longue que 2 mois)' : ''}</p>`;
+}
+
+function renderAvCal() {
+  const el = $('#avCalBody');
+  if (!el || !S.av) return;
+  const items = avFiltered(), today = todayISO();
+  const stMap = avColorMap('status');
+  const nToday = items.filter((i) => i.date === today).length;
+  const nFut = items.filter((i) => i.date > today).length;
+  const nPast = items.filter((i) => i.date < today).length;
+  const stRows = countBy(items, 'status', 8).map((r) => ({ ...r, color: stMap[r.label === AV_BLANK ? '' : r.label] || 'var(--s-other)' }));
+  const tbl = items.map((i) => `<tr class="${i.date === today ? 'today' : ''}"><td>${esc(cap(fmtDay(parseISO(i.date), { weekday: 'short', day: '2-digit', month: '2-digit' })))}</td><td class="mono">${esc(i.time) || '–'}</td><td class="mono">${esc(i.pc)}</td><td>${esc(i.person)}</td><td>${esc(i.service)}</td><td>${esc(i.type)}</td><td>${esc(i.tech)}</td><td>${i.status ? `<span class="chip" style="--c:${stMap[i.status] || 'var(--s-other)'}">${esc(i.status)}</span>` : ''}</td></tr>`).join('');
+  el.innerHTML = `<div class="av-tiles">
+      <div class="av-tile"><div class="k">RDV (filtres actifs)</div><div class="v">${items.length}</div></div>
+      <div class="av-tile"><div class="k">Aujourd'hui</div><div class="v">${nToday}</div></div>
+      <div class="av-tile"><div class="k">À venir</div><div class="v">${nFut}</div></div>
+      <div class="av-tile"><div class="k">Passés</div><div class="v">${nPast}</div></div></div>
+    <div class="av-grid">
+      <div class="card full"><div class="card-head"><h3>RDV par jour</h3></div>${daysChart(items)}</div>
+      <div class="card"><div class="card-head"><h3>Par statut</h3></div>${items.length ? donut(stRows, 'RDV') : '<div class="empty-mini">Rien à afficher.</div>'}</div>
+      <div class="card"><div class="card-head"><h3>Par type</h3></div>${items.length ? hbars(countBy(items, 'type')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
+      <div class="card"><div class="card-head"><h3>Par service</h3></div>${items.length ? hbars(countBy(items, 'service')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
+      <div class="card"><div class="card-head"><h3>Par technicien</h3></div>${items.length ? hbars(countBy(items, 'tech')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
+    </div>
+    <div class="card" style="margin-top:14px;padding:14px"><div class="card-head"><h3>Tous les RDV</h3><span class="muted small">${plural(items.length, 'ligne')}</span></div>
+      ${items.length ? `<div class="av-table-wrap"><table class="av-table"><thead><tr><th>Date</th><th>Heure</th><th>Poste</th><th>Personne(s)</th><th>Service</th><th>Type</th><th>Technicien</th><th>Statut</th></tr></thead><tbody>${tbl}</tbody></table></div>` : '<div class="empty-mini">Aucun RDV ne correspond aux filtres.</div>'}</div>`;
+}
+
+function renderAv() {
+  const body = $('#avBody');
+  if (!body) return;
+  const btn = $('#avRefresh');
+  if (btn) btn.disabled = S.avLoading;
+  if (S.avError) { body.innerHTML = `<div class="card"><div class="empty-mini">${esc(S.avError)}</div></div>`; return; }
+  if (!S.av) { body.innerHTML = '<div class="card"><div class="empty-mini">Lecture du fichier…</div></div>'; return; }
+  const a = S.av;
+  if (!a.configured) {
+    body.innerHTML = `<div class="card"><div class="empty-mini">Relie ton fichier Avancement pour voir ici toutes ses données. <a class="link" href="#/parametres">Ouvrir les paramètres</a></div></div>`;
+    return;
+  }
+  $('#avSub').textContent = `${a.file} · feuille « ${a.sheet} » · lu à ${a.read_at.slice(11, 16)}`;
+  const uniq = (f) => [...new Set(a.rdv.map((i) => i[f]).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'fr'));
+  const sel = (key, label, vals) => `<select data-av-f="${key}" aria-label="${label}"><option value="">${label}</option>${vals.map((v) => `<option${S.avF[key] === v ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  const cal = a.rdv_error
+    ? `<div class="card"><div class="empty-mini">${esc(a.rdv_error)}</div></div>`
+    : `<div class="av-filters">
+        <select data-av-f="period" aria-label="Période">${AV_PERIODS.map(([v, l]) => `<option value="${v}"${S.avF.period === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        ${sel('type', 'Tous les types', uniq('type'))}${sel('status', 'Tous les statuts', uniq('status'))}${sel('service', 'Tous les services', uniq('service'))}${sel('tech', 'Tous les techniciens', uniq('tech'))}
+        <input data-av-f="q" type="search" placeholder="Rechercher (poste, personne…)" value="${esc(S.avF.q)}">
+      </div><div id="avCalBody"></div>`;
+  body.innerHTML = `${a.tables.map(avTableSection).join('')}
+    <div class="av-sec"><h2>Calendrier des interventions</h2>${cal}</div>
+    ${!a.tables.length && a.rdv_error ? '<div class="card"><div class="empty-mini">Aucune donnée lisible dans cette feuille. Vérifie le nom de la feuille dans les paramètres.</div></div>' : ''}`;
+  renderAvCal();
+}
+
+function bindAv() {
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.hidden = true;
+  document.body.append(tip);
+  document.addEventListener('mousemove', (ev) => {
+    const t = ev.target.closest ? ev.target.closest('[data-tip]') : null;
+    if (!t) { tip.hidden = true; return; }
+    tip.textContent = t.dataset.tip;
+    tip.hidden = false;
+    tip.style.left = `${Math.max(8, Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8))}px`;
+    tip.style.top = `${Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 8)}px`;
+  });
+  document.addEventListener('click', (ev) => {
+    if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
+    const chip = ev.target.closest('[data-av-col]');
+    if (chip) {
+      const [id, i] = chip.dataset.avCol.split(':');
+      S.avCol[id] = Number(i);
+      renderAv();
+    }
+  });
+  document.addEventListener('input', (ev) => {
+    const f = ev.target.closest ? ev.target.closest('[data-av-f]') : null;
+    if (!f) return;
+    S.avF[f.dataset.avF] = f.value;
+    renderAvCal();
+  });
 }
 
 /* ================================================================ Modale */
@@ -1281,6 +1549,7 @@ async function route() {
   }
   render();
   if (S.page === 'accueil') loadRdv();
+  if (S.page === 'avancement') loadAv();
   window.scrollTo(0, 0);
 }
 
@@ -1297,6 +1566,7 @@ function toggleTheme() {
 function bind() {
   window.addEventListener('hashchange', route);
   $('#themeToggle').addEventListener('click', toggleTheme);
+  bindAv();
 
   // Délégation globale
   document.addEventListener('click', (ev) => {

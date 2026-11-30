@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -623,8 +623,52 @@ def excel_time(v):
     return f"{int(m.group(1)):02d}:{m.group(2) or '00'}" if m else t
 
 
-def load_sheet_rows(path, sheet):
-    """Retourne {numero_de_ligne: {numero_de_colonne: valeur}} d'une feuille, sur une copie temporaire du fichier."""
+def _fmt_kind(code):
+    """Type d'affichage (pct/date/time/num) d'apres un code de format Excel personnalise."""
+    c = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code or "").lower()
+    if "%" in c:
+        return "pct"
+    has_date = any(ch in c for ch in "dy") or ("m" in c and "h" not in c and "s" not in c)
+    has_time = "h" in c or "s" in c
+    if has_date:
+        return "date"
+    return "time" if has_time else "num"
+
+
+def _style_kinds(z):
+    """Liste (indexee par numero de style de cellule) du type d'affichage : pct, date, time ou num."""
+    if "xl/styles.xml" not in z.namelist():
+        return []
+    root = ET.fromstring(z.read("xl/styles.xml"))
+    custom = {}
+    nf = root.find("m:numFmts", XNS)
+    if nf is not None:
+        for f in nf:
+            custom[int(f.get("numFmtId"))] = f.get("formatCode")
+    out = []
+    xfs = root.find("m:cellXfs", XNS)
+    for xf in (xfs if xfs is not None else []):
+        i = int(xf.get("numFmtId") or 0)
+        if i in (9, 10):
+            out.append("pct")
+        elif i in (14, 15, 16, 17):
+            out.append("date")
+        elif i in (18, 19, 20, 21, 45, 46, 47):
+            out.append("time")
+        elif i == 22:
+            out.append("date")
+        elif i in custom:
+            out.append(_fmt_kind(custom[i]))
+        else:
+            out.append("num")
+    return out
+
+
+def load_sheet_rows(path, sheet, kinds=False):
+    """Retourne {numero_de_ligne: {numero_de_colonne: valeur}} d'une feuille, sur une copie temporaire du fichier.
+
+    Avec kinds=True, retourne aussi {ligne: {colonne: 'text'|'num'|'pct'|'date'|'time'}} (format d'affichage).
+    """
     src = Path(path)
     if not src.is_file():
         raise ApiError(400, f"Fichier introuvable : {path}")
@@ -653,7 +697,8 @@ def load_sheet_rows(path, sheet):
             if "xl/sharedStrings.xml" in z.namelist():
                 root = ET.fromstring(z.read("xl/sharedStrings.xml"))
                 shared = ["".join(t.text or "" for t in si.iter(M_T)) for si in root.findall("m:si", XNS)]
-            rows = {}
+            style_kinds = _style_kinds(z) if kinds else []
+            rows, kmap = {}, {}
             with z.open(target) as fh:
                 for _, c in ET.iterparse(fh):
                     if c.tag != M_C:
@@ -661,16 +706,23 @@ def load_sheet_rows(path, sheet):
                     m = re.match(r"^([A-Z]+)(\d+)$", c.get("r") or "")
                     if m:
                         t, v = c.get("t"), c.find("m:v", XNS)
+                        textual = t in ("s", "inlineStr", "str")
                         if t == "s" and v is not None:
                             val = shared[int(v.text)]
                         elif t == "inlineStr":
                             val = "".join(x.text or "" for x in c.iter(M_T))
+                        elif t in ("e", "b"):
+                            val = None
                         else:
                             val = v.text if v is not None else None
                         if val not in (None, ""):
-                            rows.setdefault(int(m.group(2)), {})[col_index(m.group(1))] = val
+                            r_, c_ = int(m.group(2)), col_index(m.group(1))
+                            rows.setdefault(r_, {})[c_] = val
+                            si = int(c.get("s") or 0)
+                            kmap.setdefault(r_, {})[c_] = "text" if textual else (
+                                style_kinds[si] if si < len(style_kinds) else "num")
                     c.clear()
-    return rows
+    return (rows, kmap) if kinds else rows
 
 
 RDV_FIELDS = {"date": "date", "heures": "time", "heure": "time", "nomdepc": "pc", "pc": "pc",
@@ -685,17 +737,41 @@ def read_calendar(path, sheet):
     key = (path, sheet, st.st_mtime_ns if st else 0, st.st_size if st else 0)
     if key in _RDV_CACHE:
         return _RDV_CACHE[key]
-    rows = load_sheet_rows(path, sheet)
-    header_row, cols = None, {}
+    items = _calendar_from_rows(load_sheet_rows(path, sheet), sheet)
+    _RDV_CACHE.clear()
+    _RDV_CACHE[key] = items
+    return items
+
+
+def _calendar_header(rows):
+    """(ligne d'en-tete, {colonne: champ}) du tableau CALENDRIER, ou (None, {}).
+
+    On part de la colonne « DATE » voisine de « Heures », puis on prend les en-tetes colles a elles :
+    un autre tableau de la meme ligne (avec aussi une colonne « Service ») n'est pas confondu avec lui.
+    """
     for r in sorted(rows):
-        found = {}
-        for c, v in rows[r].items():
-            f = RDV_FIELDS.get(norm(v))
-            if f and f not in found.values():
-                found[c] = f
-        if "date" in found.values() and "time" in found.values():
-            header_row, cols = r, found
-            break
+        row = rows[r]
+        fields = {c: RDV_FIELDS.get(norm(v)) for c, v in row.items()}
+        for dc in sorted(c for c, f in fields.items() if f == "date"):
+            if not any(fields.get(dc + d) == "time" for d in (1, -1)):
+                continue
+            lo = hi = dc
+            while lo - 1 in row:
+                lo -= 1
+            while hi + 1 in row:
+                hi += 1
+            lo = max(lo, dc - 2)  # l'en-tete DATE est la 1re colonne du tableau (ou presque)
+            found = {}
+            for c in range(lo, hi + 1):
+                f = fields.get(c)
+                if f and f not in found.values():
+                    found[c] = f
+            return r, found
+    return None, {}
+
+
+def _calendar_from_rows(rows, sheet):
+    header_row, cols = _calendar_header(rows)
     if header_row is None:
         raise ApiError(400, "Tableau CALENDRIER introuvable : je cherche une ligne d'en-têtes avec « DATE » et « Heures » "
                             f"dans la feuille « {sheet} ».")
@@ -712,8 +788,6 @@ def read_calendar(path, sheet):
             "tech": str(rec.get("tech") or "").strip(), "status": str(rec.get("status") or "").strip(),
         })
     items.sort(key=lambda i: (i["date"], i["time"]))
-    _RDV_CACHE.clear()
-    _RDV_CACHE[key] = items
     return items
 
 
@@ -739,6 +813,132 @@ def rdv_overview(path, sheet, work_days):
         "upcoming": sum(1 for i in items if i["date"] > nxt.isoformat()),
         "read_at": now_iso(), "file": Path(path).name,
     }
+
+
+# --------------------------------------------------------------------------- page Avancement (toute la feuille)
+_AV_CACHE = {}
+
+
+def _fmt_cell(val, kind):
+    """Cellule brute -> {v: texte affiche, n: nombre (ou None), k: type}. Les pourcentages sont en points (0.34 -> 34)."""
+    if kind == "text":
+        return {"v": str(val).strip(), "n": None, "k": "text"}
+    if kind == "date":
+        d = excel_date(val)
+        return {"v": f"{d[8:10]}/{d[5:7]}/{d[:4]}" if d else str(val), "n": None, "k": "date"}
+    if kind == "time":
+        return {"v": excel_time(val), "n": None, "k": "time"}
+    try:
+        f = float(str(val).replace(",", "."))
+    except ValueError:
+        return {"v": str(val).strip(), "n": None, "k": "text"}
+    if kind == "pct":
+        n = round(f * 100, 1)
+        return {"v": (f"{n:.0f}" if abs(n - round(n)) < 0.05 else f"{n:.1f}".replace(".", ",")) + " %", "n": n, "k": "pct"}
+    n = round(f, 2)
+    txt = f"{int(n)}" if abs(n - round(n)) < 0.005 else f"{n:.2f}".rstrip("0").replace(".", ",")
+    return {"v": txt, "n": n, "k": "num"}
+
+
+def _blocks(rows):
+    """Regroupe les cellules non vides en blocs (tableaux) : cellules voisines = meme bloc."""
+    cells = {(r, c) for r, cs in rows.items() for c in cs}
+    parent = {k: k for k in cells}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for (r, c) in cells:
+        for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            o = (r + dr, c + dc)
+            if o in cells:
+                parent[find((r, c))] = find(o)
+    groups = {}
+    for k in cells:
+        groups.setdefault(find(k), []).append(k)
+    boxes = [{"cells": set(g), "r0": min(r for r, _ in g), "r1": max(r for r, _ in g),
+              "c0": min(c for _, c in g), "c1": max(c for _, c in g)} for g in groups.values()]
+    merged = True
+    while merged:  # deux blocs dont les rectangles se chevauchent n'en font qu'un
+        merged = False
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                if a["r0"] <= b["r1"] and b["r0"] <= a["r1"] and a["c0"] <= b["c1"] and b["c0"] <= a["c1"]:
+                    a["cells"] |= b["cells"]
+                    a.update(r0=min(a["r0"], b["r0"]), r1=max(a["r1"], b["r1"]),
+                             c0=min(a["c0"], b["c0"]), c1=max(a["c1"], b["c1"]))
+                    del boxes[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return sorted(boxes, key=lambda b: (b["r0"], b["c0"]))
+
+
+def _block_table(box, rows, kmap, idx):
+    rlist = sorted({r for r, _ in box["cells"]})
+    clist = sorted({c for _, c in box["cells"]})
+
+    def cell(r, c):
+        if (r, c) in box["cells"]:
+            return _fmt_cell(rows[r][c], kmap[r][c])
+        return {"v": "", "n": None, "k": "text"}
+
+    grid = [[cell(r, c) for c in clist] for r in rlist]
+    title, header = "", None
+    if len(grid) > 1 and len(clist) > 1 and sum(1 for x in grid[0] if x["v"]) == 1:
+        title = next(x["v"] for x in grid[0] if x["v"])
+        grid = grid[1:]
+    if len(grid) > 1:
+        filled = [x for x in grid[0] if x["v"]]
+        if len(filled) >= 2 and sum(1 for x in filled if x["k"] == "text") * 2 >= len(filled):
+            header = [x["v"] for x in grid[0]]
+            grid = grid[1:]
+    truncated = len(grid) > 400
+    body = []
+    for row in grid[:400]:
+        label = norm(row[0]["v"]) if row else ""
+        body.append({"total": label.startswith("total"), "cells": row})
+    numeric = [i for i in range(len(clist))
+               if sum(1 for r in body if r["cells"][i]["n"] is not None) * 2 >= max(1, sum(1 for r in body if r["cells"][i]["v"]))
+               and any(r["cells"][i]["n"] is not None for r in body)]
+    return {"id": idx, "title": title, "header": header or [""] * len(clist), "has_header": header is not None,
+            "rows": body, "numeric": numeric, "truncated": truncated, "total_rows": len(grid)}
+
+
+def read_avancement(path, sheet):
+    """Toute la feuille : tableaux detectes (synthese) + RDV du CALENDRIER. Lecture seule, fichier copie."""
+    st = Path(path).stat() if Path(path).is_file() else None
+    key = (path, sheet, st.st_mtime_ns if st else 0, st.st_size if st else 0)
+    if key in _AV_CACHE:
+        return _AV_CACHE[key]
+    rows, kmap = load_sheet_rows(path, sheet, kinds=True)
+    header_row, cols = _calendar_header(rows)
+    boxes = _blocks(rows)
+    calendar, tables, notes = None, [], []
+    for b in boxes:
+        is_cal = header_row is not None and any(r >= header_row and c in cols for r, c in b["cells"])
+        if is_cal:
+            calendar = b
+        elif len(b["cells"]) == 1:  # une cellule isolee : titre ou remarque, pas un tableau
+            (r1, c1), = b["cells"]
+            notes.append(_fmt_cell(rows[r1][c1], kmap[r1][c1])["v"])
+        else:
+            tables.append(_block_table(b, rows, kmap, len(tables)))
+    rdv, rdv_error = [], ""
+    try:
+        rdv = _calendar_from_rows(rows, sheet)
+    except ApiError as e:
+        rdv_error = e.msg
+    res = {"file": Path(path).name, "sheet": sheet, "read_at": now_iso(), "tables": tables, "notes": notes,
+           "rdv": rdv, "rdv_error": rdv_error, "cells": len(sum((list(v) for v in rows.values()), []))}
+    _AV_CACHE.clear()
+    _AV_CACHE[key] = res
+    return res
 
 
 # --------------------------------------------------------------------------- chrono
@@ -1249,6 +1449,13 @@ class Handler(BaseHTTPRequestHandler):
                     cfg = (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "",
                            json.loads(get_setting(con, "work_days")))
                 return self._json(200, rdv_overview(*cfg))
+
+            case ("GET", ["avancement"]):
+                with tx() as con:
+                    cfg = (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "")
+                if not cfg[0] or not cfg[1]:
+                    return self._json(200, {"configured": False})
+                return self._json(200, {"configured": True, **read_avancement(*cfg)})
 
             case ("GET", ["info"]):
                 backups = sorted(BACKUP_DIR.glob("bureau-*.db")) if BACKUP_DIR.exists() else []

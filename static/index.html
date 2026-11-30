@@ -16,6 +16,7 @@
       <a class="nav-link" href="#/heures" data-page="heures" data-icon="clock">Heures</a>
       <a class="nav-link" href="#/taches" data-page="taches" data-icon="kanban">Tâches <span class="tag" id="navTaskCount" hidden></span></a>
       <a class="nav-link" href="#/projets" data-page="projets" data-icon="folder">Projets</a>
+      <a class="nav-link" href="#/avancement" data-page="avancement" data-icon="chart">Avancement</a>
     </nav>
 
     <div class="sidebar-foot">
@@ -124,7 +125,18 @@
       <div id="projectDetail" hidden></div>
     </section>
 
-    <!-- ================================================= PARAMETRES -->
+        <!-- ================================================= AVANCEMENT -->
+    <section class="page" id="page-avancement">
+      <header class="page-head">
+        <div><h1>Avancement</h1><p class="sub" id="avSub">Tout le contenu de ton fichier Avancement, en tableaux et en graphiques.</p></div>
+        <div class="actions">
+          <button type="button" class="btn ghost" id="avRefresh"><i data-icon="sync"></i>Relire le fichier</button>
+        </div>
+      </header>
+      <div id="avBody"></div>
+    </section>
+
+<!-- ================================================= PARAMETRES -->
     <section class="page" id="page-parametres">
       <header class="page-head"><div><h1>Paramètres</h1><p class="sub" id="versionLabel"></p></div></header>
       <form class="card form-card" id="settingsForm">

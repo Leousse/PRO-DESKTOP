@@ -55,3 +55,12 @@ Copie `config.example.json` en `config.json` et modifie `db_path`, par exemple :
 
 ## Arrêter
 Paramètres > Arrêter le serveur (fermer la fenêtre ne coupe pas le serveur).
+
+## Page Avancement
+
+Une fois le fichier Avancement relié (Paramètres → chemin + nom de la feuille), la page **Avancement** affiche tout le contenu de la feuille, en lecture seule :
+
+- les tableaux du haut (synthèse par service) avec totaux, pourcentages pondérés par le nombre de postes et graphiques (par colonne, comparatif) ;
+- le tableau CALENDRIER : RDV par jour, par statut, type, service, technicien, et la liste complète, avec filtres (période, type, statut, service, technicien, recherche).
+
+Le bouton « Relire le fichier » recharge les données ; le fichier n'est jamais modifié.
