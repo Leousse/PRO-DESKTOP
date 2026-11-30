@@ -63,4 +63,4 @@ Une fois le fichier Avancement relié (Paramètres → chemin + nom de la feuill
 - les tableaux du haut (synthèse par service) avec totaux, pourcentages pondérés par le nombre de postes et graphiques (par colonne, comparatif) ;
 - le tableau CALENDRIER : RDV par jour, par statut, type, service, technicien, et la liste complète, avec filtres (période, type, statut, service, technicien, recherche).
 
-Le bouton « Relire le fichier » recharge les données ; le fichier n'est jamais modifié.
+Le bouton « Affichage » permet de choisir quels tableaux et graphiques afficher (choix gardé sur le PC). Le bouton « Relire le fichier » recharge les données ; le fichier n'est jamais modifié.

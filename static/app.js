@@ -164,9 +164,10 @@ const S = {
   drag: null,
   update: null,
   rdv: null, rdvError: '', rdvAt: 0, rdvLoading: false,
-  av: null, avError: '', avAt: 0, avLoading: false, avCol: {},
+  av: null, avError: '', avAt: 0, avLoading: false, avCol: {}, avHidden: new Set(),
   avF: { period: 'all', type: '', status: '', service: '', tech: '', q: '' },
 };
+try { S.avHidden = new Set(JSON.parse(localStorage.getItem('bureau-av-hidden') || '[]')); } catch (e) { /* ignore */ }
 try { S.taskView = localStorage.getItem('bureau-task-view') || 'kanban'; } catch (e) { /* ignore */ }
 
 const projById = (id) => S.projects.find((p) => p.id === id);
@@ -1267,6 +1268,9 @@ const normS = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').to
 const fmtNum = (n, d = 1) => { const r = Math.round(n * 10 ** d) / 10 ** d; return String(r).replace('.', ','); };
 const AV_PERIODS = [['all', 'Toute la période'], ['upcoming', "À partir d'aujourd'hui"], ['past', 'Passés'], ['week', 'Cette semaine'], ['next7', '7 prochains jours']];
 const AV_BLANK = 'Non renseigné';
+const avShow = (id) => !S.avHidden.has(id);
+const AV_CAL_WIDGETS = [['c:tiles', 'Compteurs (RDV, aujourd\'hui, à venir, passés)'], ['c:days', 'RDV par jour'], ['c:status', 'Par statut'],
+  ['c:type', 'Par type'], ['c:service', 'Par service'], ['c:tech', 'Par technicien'], ['c:list', 'Liste de tous les RDV']];
 
 async function loadAv({ force = false } = {}) {
   if (S.avLoading || (!force && S.av && Date.now() - S.avAt < 60000)) { if (S.page === 'avancement') renderAv(); return; }
@@ -1362,11 +1366,13 @@ function avTableSection(t) {
           <div class="legend">${mc.map((i, k) => `<span style="--c:var(--s${k + 1})">${esc(t.header[i])}</span>`).join('')}</div>
           <div class="hb-multi">${st.body.map((r) => `<span class="hb-l">${esc(r.cells[0].v || '—')}</span><span class="hb-t">${mc.map((i, k) => `<i style="width:${Math.max(0, Math.min(100, r.cells[i].n || 0))}%;--c:var(--s${k + 1})" data-tip="${esc(r.cells[0].v)} · ${esc(t.header[i])} : ${esc(r.cells[i].v)}"></i>`).join('')}</span>`).join('')}</div></div>`;
       }
-      charts = `<div class="av-grid" style="margin-top:14px">${one}${multi}</div>`;
+      const parts = `${avShow(`t${t.id}:col`) ? one : ''}${avShow(`t${t.id}:multi`) ? multi : ''}`;
+      charts = parts ? `<div class="av-grid" style="margin-top:14px">${parts}</div>` : '';
     }
   }
-  return `<div class="av-sec"><h2>${esc(t.title || 'Synthèse')}</h2>${tiles}
-    <div class="card" style="padding:14px">${avTableHtml(t)}</div>${charts}</div>`;
+  const id = t.id;
+  return `<div class="av-sec"><h2>${esc(t.title || 'Synthèse')}</h2>${avShow(`t${id}:tiles`) ? tiles : ''}
+    ${avShow(`t${id}:table`) ? `<div class="card" style="padding:14px">${avTableHtml(t)}</div>` : ''}${charts}</div>`;
 }
 
 /* ---- RDV du CALENDRIER : filtres + graphiques */
@@ -1452,20 +1458,37 @@ function renderAvCal() {
   const nPast = items.filter((i) => i.date < today).length;
   const stRows = countBy(items, 'status', 8).map((r) => ({ ...r, color: stMap[r.label === AV_BLANK ? '' : r.label] || 'var(--s-other)' }));
   const tbl = items.map((i) => `<tr class="${i.date === today ? 'today' : ''}"><td>${esc(cap(fmtDay(parseISO(i.date), { weekday: 'short', day: '2-digit', month: '2-digit' })))}</td><td class="mono">${esc(i.time) || '–'}</td><td class="mono">${esc(i.pc)}</td><td>${esc(i.person)}</td><td>${esc(i.service)}</td><td>${esc(i.type)}</td><td>${esc(i.tech)}</td><td>${i.status ? `<span class="chip" style="--c:${stMap[i.status] || 'var(--s-other)'}">${esc(i.status)}</span>` : ''}</td></tr>`).join('');
-  el.innerHTML = `<div class="av-tiles">
+  const empty = '<div class="empty-mini">Rien à afficher.</div>';
+  const card = (id, title, inner, cls = '') => (avShow(id) ? `<div class="card ${cls}"><div class="card-head"><h3>${title}</h3></div>${inner}</div>` : '');
+  const grid = [
+    card('c:days', 'RDV par jour', daysChart(items), 'full'),
+    card('c:status', 'Par statut', items.length ? donut(stRows, 'RDV') : empty),
+    card('c:type', 'Par type', items.length ? hbars(countBy(items, 'type')) : empty),
+    card('c:service', 'Par service', items.length ? hbars(countBy(items, 'service')) : empty),
+    card('c:tech', 'Par technicien', items.length ? hbars(countBy(items, 'tech')) : empty),
+  ].join('');
+  el.innerHTML = `${avShow('c:tiles') ? `<div class="av-tiles">
       <div class="av-tile"><div class="k">RDV (filtres actifs)</div><div class="v">${items.length}</div></div>
       <div class="av-tile"><div class="k">Aujourd'hui</div><div class="v">${nToday}</div></div>
       <div class="av-tile"><div class="k">À venir</div><div class="v">${nFut}</div></div>
-      <div class="av-tile"><div class="k">Passés</div><div class="v">${nPast}</div></div></div>
-    <div class="av-grid">
-      <div class="card full"><div class="card-head"><h3>RDV par jour</h3></div>${daysChart(items)}</div>
-      <div class="card"><div class="card-head"><h3>Par statut</h3></div>${items.length ? donut(stRows, 'RDV') : '<div class="empty-mini">Rien à afficher.</div>'}</div>
-      <div class="card"><div class="card-head"><h3>Par type</h3></div>${items.length ? hbars(countBy(items, 'type')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
-      <div class="card"><div class="card-head"><h3>Par service</h3></div>${items.length ? hbars(countBy(items, 'service')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
-      <div class="card"><div class="card-head"><h3>Par technicien</h3></div>${items.length ? hbars(countBy(items, 'tech')) : '<div class="empty-mini">Rien à afficher.</div>'}</div>
-    </div>
-    <div class="card" style="margin-top:14px;padding:14px"><div class="card-head"><h3>Tous les RDV</h3><span class="muted small">${plural(items.length, 'ligne')}</span></div>
-      ${items.length ? `<div class="av-table-wrap"><table class="av-table"><thead><tr><th>Date</th><th>Heure</th><th>Poste</th><th>Personne(s)</th><th>Service</th><th>Type</th><th>Technicien</th><th>Statut</th></tr></thead><tbody>${tbl}</tbody></table></div>` : '<div class="empty-mini">Aucun RDV ne correspond aux filtres.</div>'}</div>`;
+      <div class="av-tile"><div class="k">Passés</div><div class="v">${nPast}</div></div></div>` : ''}
+    ${grid ? `<div class="av-grid">${grid}</div>` : ''}
+    ${avShow('c:list') ? `<div class="card" style="margin-top:14px;padding:14px"><div class="card-head"><h3>Tous les RDV</h3><span class="muted small">${plural(items.length, 'ligne')}</span></div>
+      ${items.length ? `<div class="av-table-wrap"><table class="av-table"><thead><tr><th>Date</th><th>Heure</th><th>Poste</th><th>Personne(s)</th><th>Service</th><th>Type</th><th>Technicien</th><th>Statut</th></tr></thead><tbody>${tbl}</tbody></table></div>` : '<div class="empty-mini">Aucun RDV ne correspond aux filtres.</div>'}</div>` : ''}`;
+}
+
+function openAvOptions() {
+  const a = S.av;
+  if (!a || !a.configured) return;
+  const row = (id, label) => `<label class="check-row"><input type="checkbox" data-av-w="${id}"${avShow(id) ? ' checked' : ''}><span>${esc(label)}</span></label>`;
+  const tables = a.tables.map((t) => {
+    const n = t.title || `Tableau ${t.id + 1}`;
+    return `<h4>${esc(n)}</h4>${row(`t${t.id}:tiles`, 'Compteurs et pourcentages')}${row(`t${t.id}:table`, 'Tableau')}${row(`t${t.id}:col`, 'Graphique par colonne')}${row(`t${t.id}:multi`, 'Graphique comparatif')}`;
+  }).join('');
+  openModal(`<div class="modal-head"><h2>Ce que je veux voir</h2></div>
+    <p class="hint">Coche ce qui doit s'afficher. Ton choix est gardé sur ce PC.</p>
+    <div class="av-opts">${tables}<h4>Calendrier des interventions</h4>${AV_CAL_WIDGETS.map(([id, l]) => row(id, l)).join('')}</div>
+    <div class="f-actions"><button type="button" class="btn ghost" id="avAll">Tout afficher</button><button type="button" class="btn primary" data-close>Terminer</button></div>`);
 }
 
 function renderAv() {
@@ -1509,7 +1532,21 @@ function bindAv() {
     tip.style.left = `${Math.max(8, Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8))}px`;
     tip.style.top = `${Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 8)}px`;
   });
+  const saveHidden = () => { try { localStorage.setItem('bureau-av-hidden', JSON.stringify([...S.avHidden])); } catch (e) { /* stockage indisponible */ } };
+  document.addEventListener('change', (ev) => {
+    const w = ev.target.closest ? ev.target.closest('[data-av-w]') : null;
+    if (!w) return;
+    if (w.checked) S.avHidden.delete(w.dataset.avW); else S.avHidden.add(w.dataset.avW);
+    saveHidden();
+    renderAv();
+  });
   document.addEventListener('click', (ev) => {
+    if (ev.target.closest('#avOptions')) return openAvOptions();
+    if (ev.target.closest('#avAll')) {
+      S.avHidden.clear(); saveHidden(); renderAv();
+      $$('[data-av-w]').forEach((c) => { c.checked = true; });
+      return;
+    }
     if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
     const chip = ev.target.closest('[data-av-col]');
     if (chip) {
