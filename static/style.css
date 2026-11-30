@@ -649,11 +649,19 @@ textarea.report { width: 100%; font-family: var(--mono); font-size: 12.5px; line
 .col.today .cl { color: var(--accent); font-weight: 700; }
 .col.sep { border-left: 1px dashed var(--border-strong); }
 .tip { position: fixed; z-index: 90; pointer-events: none; background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; box-shadow: var(--shadow); max-width: 280px; white-space: pre-line; }
-.av-opts h4 { margin: 14px 0 4px; font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.av-opts h4:first-child { margin-top: 0; }
-label.check-row { flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; padding: 7px 8px; cursor: pointer; font-size: 14px; font-weight: 500; color: var(--text); border-radius: 8px; text-align: left; }
-label.check-row:hover { background: var(--surface-2); }
-label.check-row input { width: 16px; height: 16px; padding: 0; flex: none; accent-color: var(--accent); }
+.av-w { min-width: 0; }
+.av-w.off { opacity: .7; }
+.av-w.off > .empty-mini { padding: 22px; }
+.av-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 10px; margin-bottom: 8px; background: var(--accent-soft); border: 1px dashed var(--accent); border-radius: 10px; font-size: 12.5px; font-weight: 650; }
+.av-bar-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.av-bar button { background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.av-bar button:hover:not(:disabled) { border-color: var(--accent); }
+.av-bar button:disabled { opacity: .35; cursor: default; }
+.av-bar button.danger { color: var(--danger); }
+.av-edit-banner { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 18px; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow); font-size: 13.5px; }
+.av-ctl { display: inline-flex; gap: 6px; }
+.av-ctl select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12.5px; }
+.av-sec > h2 .btn { text-transform: none; letter-spacing: 0; font-size: 12.5px; padding: 4px 10px; }
 @media (max-width: 1150px) { .av-grid { grid-template-columns: 1fr; } }
 
 /* ============================================================ Responsive */
