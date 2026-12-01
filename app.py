@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -120,6 +120,12 @@ CREATE TABLE IF NOT EXISTS project_log(
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_log_project ON project_log(project_id);
+CREATE TABLE IF NOT EXISTS notes(
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    text        TEXT NOT NULL,
+    done        INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tasks(
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL,
@@ -1119,6 +1125,47 @@ def _block_table(box, rows, kmap, idx):
             "rows": body, "numeric": numeric, "truncated": truncated, "total_rows": len(grid)}
 
 
+def _like(q):
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def global_search(con, q):
+    """Recherche dans tout : taches, projets, journaux, notes et RDV du fichier Avancement."""
+    q = q.strip()
+    out = []
+    if len(q) < 2:
+        return out
+    lk = _like(q)
+    for r in con.execute("SELECT id, title, status FROM tasks WHERE title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 15", (lk, lk)):
+        out.append({"type": "task", "id": r["id"], "title": r["title"], "sub": "Tâche · " + str(r["status"])})
+    for r in con.execute("SELECT id, name, description FROM projects WHERE name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' LIMIT 10", (lk, lk)):
+        out.append({"type": "project", "id": r["id"], "title": r["name"], "sub": "Projet"})
+    for r in con.execute("SELECT l.id, l.project_id, l.date, l.text, p.name FROM project_log l JOIN projects p ON p.id = l.project_id WHERE l.text LIKE ? ESCAPE '\\' ORDER BY l.date DESC LIMIT 10", (lk,)):
+        out.append({"type": "log", "id": r["project_id"], "title": r["text"][:90], "sub": f"Journal · {r['name']} · {r['date']}"})
+    for r in con.execute("SELECT id, text FROM notes WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 10", (lk,)):
+        out.append({"type": "note", "id": r["id"], "title": r["text"][:90], "sub": "Note"})
+    ql = q.lower()
+    glob = global_rdv(con)
+    n = 0
+    for pr in con.execute("SELECT id, name, excel FROM projects").fetchall():
+        src = project_avancement_source(json.loads(pr["excel"]), glob)
+        if not src or n >= 15:
+            continue
+        try:
+            rdv = read_avancement(*src)["rdv"]
+        except Exception:
+            continue
+        for i in rdv:
+            if n >= 15:
+                break
+            if ql in f"{i.get('pc','')} {i.get('person','')} {i.get('service','')} {i.get('tech','')}".lower():
+                out.append({"type": "rdv", "id": pr["id"], "title": f"{i.get('pc') or '?'} · {i.get('person') or ''}".strip(" ·"),
+                            "sub": f"RDV · {i.get('date')} {i.get('time') or ''} · {pr['name']}"})
+                n += 1
+    return out
+
+
+
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
 
 
@@ -1713,16 +1760,57 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, {"configured": False})
                 return self._json(200, {"configured": True, **read_avancement(*cfg)})
 
-            case ("POST", ["ping"]):
-                pid = to_id(body["project"]) if body.get("project") else None
+            case ("GET", ["search"]):
                 with tx() as con:
-                    cfg = avancement_source(con, pid)
-                if not cfg:
-                    raise ApiError(400, "Aucun fichier Avancement relié")
-                # Seuls les postes qui figurent dans le fichier peuvent être testés
-                allowed = {i["pc"] for i in read_avancement(*cfg)["rdv"] if i.get("pc")}
+                    res = global_search(con, arg("q") or "")
+                return self._json(200, res)
+
+            case ("GET", ["notes"]):
+                with tx() as con:
+                    res = [dict(r) for r in con.execute("SELECT * FROM notes ORDER BY done, id DESC")]
+                return self._json(200, res)
+
+            case ("POST", ["notes"]):
+                text = str(body.get("text") or "").strip()[:2000]
+                if not text:
+                    raise ApiError(400, "Note vide")
+                with tx() as con:
+                    cur = con.execute("INSERT INTO notes(text, created_at) VALUES(?, ?)", (text, now_iso()))
+                    res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (cur.lastrowid,)).fetchone())
+                return self._json(200, res)
+
+            case ("PUT", ["notes", nid]):
+                with tx() as con:
+                    old = con.execute("SELECT * FROM notes WHERE id = ?", (to_id(nid),)).fetchone()
+                    if not old:
+                        raise ApiError(404, "Note introuvable")
+                    text = str(body["text"]).strip()[:2000] if "text" in body else old["text"]
+                    if not text:
+                        raise ApiError(400, "Note vide")
+                    done = int(bool(body["done"])) if "done" in body else old["done"]
+                    con.execute("UPDATE notes SET text = ?, done = ? WHERE id = ?", (text, done, old["id"]))
+                    res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (old["id"],)).fetchone())
+                return self._json(200, res)
+
+            case ("DELETE", ["notes", nid]):
+                with tx() as con:
+                    con.execute("DELETE FROM notes WHERE id = ?", (to_id(nid),))
+                return self._json(200, {"ok": True})
+
+            case ("POST", ["ping"]):
                 asked = [h.strip() for h in (body.get("hosts") or []) if isinstance(h, str)]
-                hosts = [h for h in asked if h in allowed and HOST_RE.match(h)]
+                if body.get("free"):
+                    # Liste collée à la main : noms de machine valides uniquement, 150 maximum
+                    hosts = [h for h in asked if HOST_RE.match(h)][:150]
+                else:
+                    pid = to_id(body["project"]) if body.get("project") else None
+                    with tx() as con:
+                        cfg = avancement_source(con, pid)
+                    if not cfg:
+                        raise ApiError(400, "Aucun fichier Avancement relié")
+                    # Seuls les postes qui figurent dans le fichier peuvent être testés
+                    allowed = {i["pc"] for i in read_avancement(*cfg)["rdv"] if i.get("pc")}
+                    hosts = [h for h in asked if h in allowed and HOST_RE.match(h)]
                 return self._json(200, {"results": ping_hosts(hosts), "at": datetime.now().isoformat(timespec="seconds")})
 
             case ("GET", ["info"]):

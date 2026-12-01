@@ -997,7 +997,7 @@ function renderRdv() {
   const nextLabel = cap(fmtDay(parseISO(r.next_date), { weekday: 'long' }));
   const isTomorrow = r.next_date === iso(addDays(new Date(), 1));
   const allRdv = [...r.items_today, ...r.items_next];
-  el.innerHTML = `${head(`${pingSummary(allRdv)}<button type="button" class="btn ghost small" data-ping-btn data-ping-scope="home">${ic('sync')}Vérifier les PC</button><span class="muted small">${esc(r.file)} · lu à ${r.read_at.slice(11, 16)}</span>`)}
+  el.innerHTML = `${head(`${pingSummary(allRdv)}<button type="button" class="btn ghost small" data-ping-btn data-ping-scope="home">${ic('sync')}Vérifier les PC</button><button type="button" class="btn ghost small" data-pc-list>Liste…</button><span class="muted small">${esc(r.file)} · lu à ${r.read_at.slice(11, 16)}</span>`)}
     <div class="rdv-block"><div class="rdv-title">Aujourd'hui <span class="count">${r.items_today.length}</span></div>
       ${r.items_today.length ? rdvRows(r.items_today) : '<div class="empty-mini">Aucune intervention aujourd\'hui.</div>'}</div>
     <div class="rdv-block"><div class="rdv-title">${isTomorrow ? 'Demain' : nextLabel} <span class="count">${r.items_next.length}</span></div>
@@ -1471,6 +1471,7 @@ function renderNav() {
   let h = link('#/accueil', 'home', 'Accueil');
   if (modOn('heures')) h += link('#/heures', 'clock', 'Heures');
   if (modOn('taches')) h += link('#/taches', 'kanban', 'Tâches', '<span class="tag" id="navTaskCount" hidden></span>');
+  h += link('#/notes', 'edit', 'Notes');
   if (modOn('projets')) {
     const open = navOpen();
     const list = S.projects.filter((p) => p.status !== 'done');
@@ -1522,6 +1523,7 @@ function render() {
   if (S.page === 'taches') renderTasks();
   if (S.page === 'projets') renderProjects();
   if (S.page === 'avancement') renderAv();
+  if (S.page === 'notes') renderNotes();
 }
 
 /* ================================================================ Avancement (toute la feuille + graphiques) */
@@ -1834,7 +1836,7 @@ function renderAv() {
         ${sel('type', 'Tous les types', uniq('type'))}${sel('status', 'Tous les statuts', uniq('status'))}${sel('service', 'Tous les services', uniq('service'))}${sel('tech', 'Tous les techniciens', uniq('tech'))}
         <select data-av-f="ping" aria-label="État des PC">${[['', 'Tous les PC'], ['down', 'Éteints'], ['up', 'En ligne'], ['untested', 'Non testés']].map(([v, l]) => `<option value="${v}"${S.avF.ping === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <input data-av-f="q" type="search" placeholder="Rechercher (poste, personne…)" value="${esc(S.avF.q)}">
-        <button type="button" class="btn ghost" data-ping-btn data-ping-scope="av">${ic('sync')}Vérifier les PC</button><span id="avPingSum"></span>
+        <button type="button" class="btn ghost" data-ping-btn data-ping-scope="av">${ic('sync')}Vérifier les PC</button><button type="button" class="btn ghost" id="avCopyDown">Copier les éteints</button><button type="button" class="btn ghost" data-pc-list>Coller une liste</button><span id="avPingSum"></span>
       </div><div id="avCalBody"></div>`;
   const banner = S.avEdit ? `<div class="av-edit-banner"><span><b>Mode personnalisation</b> — chaque bloc a sa barre : monter, descendre, masquer. Le rendu reste visible pendant que tu changes.</span>
       <span class="av-bar-btns"><button type="button" class="btn ghost" id="avAll">Tout réafficher</button><button type="button" class="btn primary" id="avEditDone">Terminer</button></span></div>` : '';
@@ -1894,6 +1896,14 @@ function bindAv() {
       return;
     }
     if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
+    if (ev.target.closest('[data-pc-list]')) return openPcList();
+    if (ev.target.closest('#openSearch')) return openSearch();
+    if (ev.target.closest('#avCopyDown')) {
+      const down = [...new Set(avFiltered().map((i) => i.pc).filter((h) => h && ['down', 'dns'].includes(S.ping[h]?.state)))];
+      return down.length ? copyText(down.join('\n'), `${down.length} PC copiés`) : toast('Aucun PC éteint à copier (lance d\'abord la vérification)', 'ok');
+    }
+    const na = ev.target.closest('[data-note-act]');
+    if (na) return noteAct(na);
     const pb = ev.target.closest('[data-ping-btn]');
     if (pb) {
       if (pb.dataset.pingScope === 'home' && S.rdv?.configured) return checkPCs([...S.rdv.items_today, ...S.rdv.items_next]);
@@ -1923,6 +1933,104 @@ function openModal(html) {
   if (first) first.focus();
 }
 function closeModal() { $('#modal').hidden = true; $('#modalBox').innerHTML = ''; }
+
+/* ================================================================ Notes rapides */
+async function loadNotes() {
+  try { S.notes = await api('notes'); } catch (e) { fail(e); }
+  if (S.page === 'notes') renderNotes();
+}
+function renderNotes() {
+  const el = $('#noteList');
+  if (!el) return;
+  const list = S.notes || [];
+  el.innerHTML = list.length ? list.map((n) => `<div class="note-row${n.done ? ' done' : ''}" data-note="${n.id}">
+      <button type="button" class="note-check" data-note-act="toggle" aria-label="Fait">${n.done ? ic('check') : ''}</button>
+      <span class="note-text pre">${esc(n.text)}</span>
+      <span class="note-btns"><button type="button" class="btn ghost small" data-note-act="task">${ic('plus')}Tâche</button>
+      <button type="button" class="btn ghost small" data-note-act="del">${ic('trash')}</button></span></div>`).join('')
+    : '<div class="empty-mini">Aucune note. Tape-en une ci-dessus.</div>';
+}
+async function noteAct(btn) {
+  const id = btn.closest('[data-note]').dataset.note;
+  const n = (S.notes || []).find((x) => String(x.id) === id);
+  if (!n) return;
+  try {
+    const act = btn.dataset.noteAct;
+    if (act === 'toggle') await api(`notes/${id}`, { method: 'PUT', body: { done: !n.done } });
+    if (act === 'del') { if (!armed(btn, 'Confirmer ?')) return; await api(`notes/${id}`, { method: 'DELETE' }); }
+    if (act === 'task') {
+      await api('tasks', { method: 'POST', body: { title: n.text.split('\n')[0].slice(0, 300), description: n.text.includes('\n') ? n.text : '' } });
+      await api(`notes/${id}`, { method: 'PUT', body: { done: true } });
+      toast('Tâche créée', 'ok'); await refresh();
+    }
+    await loadNotes();
+  } catch (e) { fail(e); }
+}
+
+/* ================================================================ Recherche globale */
+function openSearch() {
+  openModal(`<div class="modal-head"><h2>Rechercher</h2></div>
+    <div class="search-box"><input id="gsInput" type="search" placeholder="Tâche, projet, journal, note, poste, personne…" autocomplete="off"></div>
+    <div id="gsRes" class="gs-res"><div class="empty-mini">Tape au moins 2 lettres.</div></div>`);
+  const inp = $('#gsInput'); inp.focus();
+  let timer, seq = 0, hits = [], cur = 0;
+  const ICON = { task: 'kanban', project: 'folder', log: 'edit', note: 'edit', rdv: 'chart' };
+  const draw = () => {
+    $('#gsRes').innerHTML = hits.length ? hits.map((x, k) => `<button type="button" class="gs-item${k === cur ? ' cur' : ''}" data-gs="${k}">${ic(ICON[x.type] || 'search')}<span><b>${esc(x.title)}</b><span class="muted small">${esc(x.sub)}</span></span></button>`).join('')
+      : `<div class="empty-mini">${inp.value.trim().length < 2 ? 'Tape au moins 2 lettres.' : 'Aucun résultat.'}</div>`;
+  };
+  const go = (x) => {
+    closeModal();
+    if (x.type === 'task') { const t = S.tasks.find((y) => y.id === x.id); location.hash = '#/taches'; if (t) setTimeout(() => openTaskForm(t), 150); }
+    else if (x.type === 'project' || x.type === 'log') location.hash = `#/projets/${x.id}`;
+    else if (x.type === 'rdv') location.hash = `#/projets/${x.id}/avancement`;
+    else location.hash = '#/notes';
+  };
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = inp.value.trim(), my = ++seq;
+      if (q.length < 2) { hits = []; return draw(); }
+      try { const r = await api(`search?q=${encodeURIComponent(q)}`); if (my === seq) { hits = r; cur = 0; draw(); } } catch (e) { /* ignore */ }
+    }, 200);
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) { cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; draw(); $('.gs-item.cur')?.scrollIntoView({ block: 'nearest' }); } }
+    if (e.key === 'Enter' && hits[cur]) { e.preventDefault(); go(hits[cur]); }
+  });
+  $('#gsRes').addEventListener('click', (e) => { const b = e.target.closest('[data-gs]'); if (b) go(hits[Number(b.dataset.gs)]); });
+}
+
+/* ================================================================ Liste de PC collée */
+function openPcList() {
+  openModal(`<div class="modal-head"><h2>Vérifier une liste de PC</h2></div>
+    <form id="pcForm">
+      <p class="hint">Colle des noms de PC (un par ligne, ou séparés par des espaces, virgules ou points-virgules).</p>
+      <textarea id="pcText" rows="6" placeholder="PC-RENNES-001&#10;PC-RENNES-002"></textarea>
+      <div class="f-actions"><button type="submit" class="btn primary" id="pcGo">${ic('sync')}Vérifier</button></div>
+    </form><div id="pcRes"></div>`);
+  $('#pcText').focus();
+  $('#pcForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const hosts = [...new Set($('#pcText').value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
+    if (!hosts.length) return;
+    const go = $('#pcGo'); go.disabled = true; go.textContent = 'Vérification…';
+    try {
+      const res = await api('ping', { method: 'POST', body: { free: true, hosts } });
+      Object.assign(S.ping, res.results);
+      const rows = hosts.map((h) => ({ h, r: res.results[h] }));
+      const down = rows.filter((x) => !x.r || x.r.state !== 'up').map((x) => x.h);
+      $('#pcRes').innerHTML = `<p class="ping-sum">${rows.length - down.length} en ligne · ${down.length} éteints ou invalides</p>
+        <div class="pc-list">${rows.map((x) => `<div><i class="ping-dot ${x.r ? x.r.state : 'down'}"></i><span class="mono">${esc(x.h)}</span><span class="muted small">${x.r ? PING_LBL[x.r.state] + (x.r.ms != null ? ` · ${x.r.ms} ms` : '') : 'Nom invalide'}</span></div>`).join('')}</div>
+        ${down.length ? `<div class="f-actions"><button type="button" class="btn ghost" id="pcCopy">Copier les éteints (${down.length})</button></div>` : ''}`;
+      $('#pcCopy')?.addEventListener('click', () => copyText(down.join('\n'), `${down.length} PC copiés`));
+    } catch (e) { fail(e); }
+    go.disabled = false; go.innerHTML = `${ic('sync')}Vérifier`;
+  });
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg, 'ok'); } catch (e) { toast('Copie impossible', 'err'); }
+}
 
 /* ================================================================ Assistant de premier lancement */
 const PROFILES = {
@@ -1992,6 +2100,7 @@ async function route() {
   render();
   if (S.page === 'accueil') loadRdv();
   if (S.page === 'avancement') loadAv();
+  if (S.page === 'notes') loadNotes();
   window.scrollTo(0, 0);
 }
 
@@ -2055,7 +2164,7 @@ function bind() {
 
   // Ajouts rapides (kanban et page projet) + journal
   document.addEventListener('submit', async (ev) => {
-    const qa = ev.target.closest('.quick-add');
+    const qa = ev.target.id === 'noteForm' ? null : ev.target.closest('.quick-add');
     if (qa) {
       ev.preventDefault();
       const title = qa.title.value.trim();
@@ -2089,11 +2198,20 @@ function bind() {
       $('#modalBox form')?.requestSubmit();
       return;
     }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); if (modalOpen) closeModal(); return openSearch(); }
     const typing = ev.target.closest('input, textarea, select, [contenteditable]');
+    if (!modalOpen && !typing && ev.key === '/') { ev.preventDefault(); return openSearch(); }
     if (!modalOpen && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'n' && modOn('taches')) {
       ev.preventDefault();
       openTaskForm();
     }
+  });
+
+  $('#noteForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, text = f.text.value.trim();
+    if (!text) return;
+    try { await api('notes', { method: 'POST', body: { text } }); f.reset(); await loadNotes(); } catch (e) { fail(e); }
   });
 
   // Heures

@@ -15,6 +15,7 @@
 
     <div class="sidebar-foot">
       <a class="mini-timer" id="miniTimer" href="#/heures" hidden></a>
+      <button type="button" class="nav-link nav-search" id="openSearch"><i data-icon="search"></i><span>Rechercher</span><kbd>Ctrl K</kbd></button>
       <a class="nav-link" href="#/parametres" data-page="parametres" data-icon="sliders">Paramètres <span class="tag new" id="navUpdate" hidden>maj</span></a>
       <button class="theme-toggle" id="themeToggle" type="button" aria-label="Basculer entre thème clair et sombre">
         <span class="tt-knob"></span>
@@ -41,6 +42,15 @@
         <div class="card list-card" id="homeToday"></div>
         <div class="card list-card" id="homeFollow"></div>
         <div class="card span-2" id="homeProjects"></div>
+      </div>
+    </section>
+
+    <!-- ================================================= NOTES -->
+    <section class="page" id="page-notes">
+      <header class="page-head"><div><h1>Notes</h1><p class="sub">Pour noter vite un numéro, un nom de poste, un truc à ne pas oublier. Transforme une note en tâche en un clic.</p></div></header>
+      <div class="card">
+        <form id="noteForm" class="quick-add"><input name="text" placeholder="+ Nouvelle note (Entrée pour ajouter)" autocomplete="off" maxlength="2000"></form>
+        <div id="noteList" class="note-list"></div>
       </div>
     </section>
 
