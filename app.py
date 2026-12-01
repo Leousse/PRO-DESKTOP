@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1119,6 +1119,45 @@ def _block_table(box, rows, kmap, idx):
             "rows": body, "numeric": numeric, "truncated": truncated, "total_rows": len(grid)}
 
 
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
+
+
+def check_host(host):
+    """Un poste est-il allume ? Ping d'abord, puis simple test de connexion TCP (le ping est souvent bloque par le pare-feu)."""
+    try:
+        socket.gethostbyname(host)
+    except OSError:
+        return {"state": "dns"}
+    win = os.name == "nt"
+    cmd = ["ping", "-n", "1", "-w", "1500", host] if win else ["ping", "-c", "1", "-W", "2", host]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=6,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if win else 0)
+        out = r.stdout or ""
+        if re.search(r"ttl=", out, re.I):
+            m = re.search(r"(?:time|temps)\s*[=<]\s*(\d+)", out, re.I)
+            return {"state": "up", "via": "ping", "ms": int(m.group(1)) if m else None}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for port in (445, 135, 3389):
+        try:
+            with socket.create_connection((host, port), timeout=1.5):
+                return {"state": "up", "via": "tcp"}
+        except ConnectionRefusedError:
+            return {"state": "up", "via": "tcp"}
+        except OSError:
+            continue
+    return {"state": "down"}
+
+
+def ping_hosts(hosts):
+    from concurrent.futures import ThreadPoolExecutor
+    hosts = list(dict.fromkeys(hosts))[:300]
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        return dict(zip(hosts, ex.map(check_host, hosts)))
+
+
+
 def read_avancement(path, sheet):
     """Toute la feuille : tableaux detectes (synthese) + RDV du CALENDRIER. Lecture seule, fichier copie."""
     st = Path(path).stat() if Path(path).is_file() else None
@@ -1673,6 +1712,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not cfg:
                     return self._json(200, {"configured": False})
                 return self._json(200, {"configured": True, **read_avancement(*cfg)})
+
+            case ("POST", ["ping"]):
+                pid = to_id(body["project"]) if body.get("project") else None
+                with tx() as con:
+                    cfg = avancement_source(con, pid)
+                if not cfg:
+                    raise ApiError(400, "Aucun fichier Avancement relié")
+                # Seuls les postes qui figurent dans le fichier peuvent être testés
+                allowed = {i["pc"] for i in read_avancement(*cfg)["rdv"] if i.get("pc")}
+                asked = [h.strip() for h in (body.get("hosts") or []) if isinstance(h, str)]
+                hosts = [h for h in asked if h in allowed and HOST_RE.match(h)]
+                return self._json(200, {"results": ping_hosts(hosts), "at": datetime.now().isoformat(timespec="seconds")})
 
             case ("GET", ["info"]):
                 backups = sorted(BACKUP_DIR.glob("bureau-*.db")) if BACKUP_DIR.exists() else []

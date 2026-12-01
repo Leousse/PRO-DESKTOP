@@ -171,7 +171,8 @@ const S = {
   update: null,
   rdv: null, rdvError: '', rdvAt: 0, rdvLoading: false,
   av: null, avError: '', avAt: 0, avLoading: false, avCol: {}, avHidden: new Set(), avOrder: {}, avCustom: [], avEdit: false,
-  avF: { period: 'all', type: '', status: '', service: '', tech: '', q: '' },
+  avF: { period: 'all', type: '', status: '', service: '', tech: '', q: '', ping: '' },
+  ping: {}, pingAt: '', pingBusy: false,
 };
 try {
   const lay = JSON.parse(localStorage.getItem('bureau-av-layout') || 'null');
@@ -975,7 +976,7 @@ function renderHome() {
 function rdvRows(items) {
   return `<div class="rdv-table">
     <div class="rdv-row head"><span>Heure</span><span>Personne</span><span>Poste</span><span>Service</span><span>Type</span></div>
-    ${items.map((i) => `<div class="rdv-row"><span class="rdv-time">${esc(i.time) || '–'}</span><span>${esc(i.person)}</span><span class="mono">${esc(i.pc)}</span><span>${esc(i.service)}</span><span>${i.type ? `<span class="chip" style="--c:var(--accent)">${esc(i.type)}</span>` : ''}</span></div>`).join('')}
+    ${items.map((i) => `<div class="rdv-row"><span class="rdv-time">${esc(i.time) || '–'}</span><span>${esc(i.person)}</span><span class="mono">${pingDot(i.pc)}${esc(i.pc)}</span><span>${esc(i.service)}</span><span>${i.type ? `<span class="chip" style="--c:var(--accent)">${esc(i.type)}</span>` : ''}</span></div>`).join('')}
   </div>`;
 }
 
@@ -995,7 +996,8 @@ function renderRdv() {
   }
   const nextLabel = cap(fmtDay(parseISO(r.next_date), { weekday: 'long' }));
   const isTomorrow = r.next_date === iso(addDays(new Date(), 1));
-  el.innerHTML = `${head(`<span class="muted small">${esc(r.file)} · lu à ${r.read_at.slice(11, 16)}</span>`)}
+  const allRdv = [...r.items_today, ...r.items_next];
+  el.innerHTML = `${head(`${pingSummary(allRdv)}<button type="button" class="btn ghost small" data-ping-btn data-ping-scope="home">${ic('sync')}Vérifier les PC</button><span class="muted small">${esc(r.file)} · lu à ${r.read_at.slice(11, 16)}</span>`)}
     <div class="rdv-block"><div class="rdv-title">Aujourd'hui <span class="count">${r.items_today.length}</span></div>
       ${r.items_today.length ? rdvRows(r.items_today) : '<div class="empty-mini">Aucune intervention aujourd\'hui.</div>'}</div>
     <div class="rdv-block"><div class="rdv-title">${isTomorrow ? 'Demain' : nextLabel} <span class="count">${r.items_next.length}</span></div>
@@ -1666,6 +1668,39 @@ function avColorMap(field) {
   return map;
 }
 
+const PING_LBL = { up: 'En ligne', down: 'Injoignable', dns: 'Nom inconnu' };
+function pingDot(pc) {
+  const r = S.ping[pc];
+  if (!pc || !r) return '';
+  const tip = `${PING_LBL[r.state]}${r.state === 'up' ? (r.via === 'tcp' ? ' (ping bloqué, répond en TCP)' : r.ms != null ? ` · ${r.ms} ms` : '') : ''}`;
+  return `<i class="ping-dot ${r.state}" data-tip="${esc(tip)}"></i>`;
+}
+async function checkPCs(items) {
+  if (S.pingBusy) return;
+  const hosts = [...new Set(items.map((i) => i.pc).filter(Boolean))];
+  if (!hosts.length) return toast('Aucun poste à vérifier', 'ok');
+  S.pingBusy = true; renderPingUI();
+  try {
+    const res = await api('ping', { method: 'POST', body: { project: S.avProject || null, hosts } });
+    Object.assign(S.ping, res.results);
+    S.pingAt = res.at;
+  } catch (e) { fail(e); }
+  S.pingBusy = false;
+  renderPingUI();
+  if (S.page === 'avancement') renderAvCal();
+  if (S.page === 'accueil') renderRdv();
+}
+function pingSummary(items) {
+  const hosts = [...new Set(items.map((i) => i.pc).filter(Boolean))];
+  const n = (st) => hosts.filter((h) => S.ping[h]?.state === st).length;
+  const tested = hosts.filter((h) => S.ping[h]).length;
+  if (!tested) return '';
+  return `<span class="ping-sum"><i class="ping-dot up"></i>${n('up')} en ligne · <i class="ping-dot down"></i>${n('down') + n('dns')} éteints${tested < hosts.length ? ` · ${hosts.length - tested} non testés` : ''} <span class="muted small">(à ${S.pingAt.slice(11, 16)})</span></span>`;
+}
+function renderPingUI() {
+  $$('[data-ping-btn]').forEach((b) => { b.disabled = S.pingBusy; b.innerHTML = `${ic('sync')}${S.pingBusy ? 'Vérification…' : 'Vérifier les PC'}`; });
+}
+
 function avFiltered() {
   const f = S.avF, today = todayISO();
   const mon = iso(mondayOf(new Date())), sun = iso(addDays(parseISO(mon), 6)), in7 = iso(addDays(new Date(), 7));
@@ -1679,6 +1714,12 @@ function avFiltered() {
     if (f.status && i.status !== f.status) return false;
     if (f.service && i.service !== f.service) return false;
     if (f.tech && i.tech !== f.tech) return false;
+    if (f.ping) {
+      const st = S.ping[i.pc]?.state;
+      if (f.ping === 'down' && !(st === 'down' || st === 'dns')) return false;
+      if (f.ping === 'up' && st !== 'up') return false;
+      if (f.ping === 'untested' && st) return false;
+    }
     if (q && !normS(`${i.pc} ${i.person} ${i.service} ${i.type} ${i.tech} ${i.status}`).includes(q)) return false;
     return true;
   });
@@ -1736,7 +1777,7 @@ function renderAvCal() {
   const nFut = items.filter((i) => i.date > today).length;
   const nPast = items.filter((i) => i.date < today).length;
   const stRows = countBy(items, 'status', 8).map((r) => ({ ...r, color: stMap[r.label === AV_BLANK ? '' : r.label] || 'var(--s-other)' }));
-  const tbl = items.map((i) => `<tr class="${i.date === today ? 'today' : ''}"><td>${esc(cap(fmtDay(parseISO(i.date), { weekday: 'short', day: '2-digit', month: '2-digit' })))}</td><td class="mono">${esc(i.time) || '–'}</td><td class="mono">${esc(i.pc)}</td><td>${esc(i.person)}</td><td>${esc(i.service)}</td><td>${esc(i.type)}</td><td>${esc(i.tech)}</td><td>${i.status ? `<span class="chip" style="--c:${stMap[i.status] || 'var(--s-other)'}">${esc(i.status)}</span>` : ''}</td></tr>`).join('');
+  const tbl = items.map((i) => `<tr class="${i.date === today ? 'today' : ''}"><td>${esc(cap(fmtDay(parseISO(i.date), { weekday: 'short', day: '2-digit', month: '2-digit' })))}</td><td class="mono">${esc(i.time) || '–'}</td><td class="mono">${pingDot(i.pc)}${esc(i.pc)}</td><td>${esc(i.person)}</td><td>${esc(i.service)}</td><td>${esc(i.type)}</td><td>${esc(i.tech)}</td><td>${i.status ? `<span class="chip" style="--c:${stMap[i.status] || 'var(--s-other)'}">${esc(i.status)}</span>` : ''}</td></tr>`).join('');
   const empty = '<div class="empty-mini">Rien à afficher.</div>';
   const card = (title, inner) => `<div class="card"><div class="card-head"><h3>${title}</h3></div>${inner}</div>`;
   const defs = [
@@ -1765,6 +1806,8 @@ function renderAvCal() {
       ${items.length ? `<div class="av-table-wrap"><table class="av-table"><thead><tr><th>Date</th><th>Heure</th><th>Poste</th><th>Personne(s)</th><th>Service</th><th>Type</th><th>Technicien</th><th>Statut</th></tr></thead><tbody>${tbl}</tbody></table></div>` : '<div class="empty-mini">Aucun RDV ne correspond aux filtres.</div>'}</div>` },
   ];
   el.innerHTML = avWidgets('cal', defs);
+  const ps = $('#avPingSum');
+  if (ps) ps.innerHTML = pingSummary(items);
 }
 
 function renderAv() {
@@ -1789,7 +1832,9 @@ function renderAv() {
     : `<div class="av-filters">
         <select data-av-f="period" aria-label="Période">${AV_PERIODS.map(([v, l]) => `<option value="${v}"${S.avF.period === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
         ${sel('type', 'Tous les types', uniq('type'))}${sel('status', 'Tous les statuts', uniq('status'))}${sel('service', 'Tous les services', uniq('service'))}${sel('tech', 'Tous les techniciens', uniq('tech'))}
+        <select data-av-f="ping" aria-label="État des PC">${[['', 'Tous les PC'], ['down', 'Éteints'], ['up', 'En ligne'], ['untested', 'Non testés']].map(([v, l]) => `<option value="${v}"${S.avF.ping === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <input data-av-f="q" type="search" placeholder="Rechercher (poste, personne…)" value="${esc(S.avF.q)}">
+        <button type="button" class="btn ghost" data-ping-btn data-ping-scope="av">${ic('sync')}Vérifier les PC</button><span id="avPingSum"></span>
       </div><div id="avCalBody"></div>`;
   const banner = S.avEdit ? `<div class="av-edit-banner"><span><b>Mode personnalisation</b> — chaque bloc a sa barre : monter, descendre, masquer. Le rendu reste visible pendant que tu changes.</span>
       <span class="av-bar-btns"><button type="button" class="btn ghost" id="avAll">Tout réafficher</button><button type="button" class="btn primary" id="avEditDone">Terminer</button></span></div>` : '';
@@ -1849,6 +1894,12 @@ function bindAv() {
       return;
     }
     if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
+    const pb = ev.target.closest('[data-ping-btn]');
+    if (pb) {
+      if (pb.dataset.pingScope === 'home' && S.rdv?.configured) return checkPCs([...S.rdv.items_today, ...S.rdv.items_next]);
+      if (S.av?.configured) return checkPCs(avFiltered());
+      return;
+    }
     const chip = ev.target.closest('[data-av-col]');
     if (chip) {
       const [id, i] = chip.dataset.avCol.split(':');

@@ -79,3 +79,7 @@ Une tâche peut aussi se faire **avec** un ou plusieurs collègues, sans la leur
 - **Modules au choix** (Heures, Tâches, Projets, Avancement) dans Paramètres, avec un assistant au premier lancement. Masquer un module ne supprime aucune donnée.
 - **Menu en arborescence** : Projets ▸ chaque projet ▸ Avancement. L'Avancement se configure par projet (fichier Excel + feuille du calendrier dans « Modifier »).
 - **Tâches récurrentes** (jours ouvrés, semaine, 2 semaines, mois) et **modèles de tâches**.
+
+## Version 0.8.1 : état des PC
+
+Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste en parallèle les postes de la colonne « Nom de PC » (ping, puis test de connexion TCP si le ping est bloqué par le pare-feu). Pastille verte/rouge, compteur « en ligne / éteints » et filtre « Éteints ». Seuls les postes présents dans le fichier sont testés, et le fichier n'est jamais modifié.
