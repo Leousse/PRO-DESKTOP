@@ -68,3 +68,5 @@ Le bouton « Personnaliser » active un mode où chaque bloc a une barre (monter
 ## Tâches assignées aux collègues
 
 Chaque tâche a un champ **Assignée à** (vide = c'est pour toi). La liste des collègues se gère dans Paramètres → Équipe, et un nouveau nom tapé dans une tâche y est ajouté tout seul. Les cartes affichent les initiales de la personne, un filtre « Toute l'équipe / Moi / une personne » est dans la barre des tâches, et le rapport de semaine indique l'assigné. C'est un simple repère sur ton tableau : rien n'est envoyé aux collègues.
+
+Une tâche peut aussi se faire **avec** un ou plusieurs collègues, sans la leur assigner : coche les noms dans le bloc « Avec » (ou tape un nouveau nom puis Entrée). Une **heure** facultative peut accompagner l'échéance ; elle s'affiche sur la carte et dans le calendrier, et sert à trier les tâches d'un même jour.

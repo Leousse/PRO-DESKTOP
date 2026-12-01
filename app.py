@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -124,6 +124,8 @@ CREATE TABLE IF NOT EXISTS tasks(
     checklist   TEXT NOT NULL DEFAULT '[]',
     waiting_for TEXT NOT NULL DEFAULT '',
     assignee    TEXT NOT NULL DEFAULT '',
+    with_people TEXT NOT NULL DEFAULT '[]',
+    due_time    TEXT,
     follow_up   TEXT,
     position    REAL NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
@@ -183,8 +185,12 @@ def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tx() as con:
         con.executescript(SCHEMA)
-        if "assignee" not in [r[1] for r in con.execute("PRAGMA table_info(tasks)")]:
-            con.execute("ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")  # v0.6 : taches assignees
+        have = [r[1] for r in con.execute("PRAGMA table_info(tasks)")]
+        for col, ddl in (("assignee", "TEXT NOT NULL DEFAULT ''"),          # v0.6 : assignee
+                         ("with_people", "TEXT NOT NULL DEFAULT '[]'"),      # v0.7 : « avec »
+                         ("due_time", "TEXT")):                              # v0.7 : heure facultative
+            if col not in have:
+                con.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
         for k, v in DEFAULT_SETTINGS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v))
 
@@ -378,7 +384,8 @@ def row_to_task(r):
         "status": r["status"], "priority": r["priority"], "due_date": r["due_date"],
         "project_id": r["project_id"], "tags": json.loads(r["tags"]),
         "checklist": json.loads(r["checklist"]), "waiting_for": r["waiting_for"],
-        "assignee": r["assignee"], "follow_up": r["follow_up"], "position": r["position"],
+        "assignee": r["assignee"], "with_people": json.loads(r["with_people"]), "due_time": r["due_time"],
+        "follow_up": r["follow_up"], "position": r["position"],
         "created_at": r["created_at"], "done_at": r["done_at"],
     }
 
@@ -417,22 +424,38 @@ def clean_task(con, d):
         position = float(d.get("position") or 0)
     except (TypeError, ValueError):
         raise ApiError(400, "Position invalide")
+    assignee = text(d.get("assignee"), 80).strip()
+    people = d.get("with_people") or []
+    if not isinstance(people, list) or len(people) > 20:
+        raise ApiError(400, "Liste « avec » invalide")
+    with_people = []
+    for n in people:
+        n = text(n, 80).strip()
+        if n and n.lower() != assignee.lower() and n.lower() not in [x.lower() for x in with_people]:
+            with_people.append(n)
+    due_date = opt_date(d.get("due_date"), "Échéance")
+    due_time = d.get("due_time") or None
+    if due_time is not None and not (isinstance(due_time, str) and TIME_RE.match(due_time)):
+        raise ApiError(400, "Heure invalide (HH:MM)")
+    if not due_date:
+        due_time = None
     return {
         "title": title, "description": text(d.get("description"), 10000),
         "status": status, "priority": prio,
-        "due_date": opt_date(d.get("due_date"), "Échéance"),
+        "due_date": due_date, "due_time": due_time,
         "project_id": pid,
         "tags": json.dumps(tags, ensure_ascii=False),
         "checklist": json.dumps(checklist, ensure_ascii=False),
         "waiting_for": text(d.get("waiting_for"), 200),
-        "assignee": text(d.get("assignee"), 80).strip(),
+        "assignee": assignee,
+        "with_people": json.dumps(with_people, ensure_ascii=False),
         "follow_up": opt_date(d.get("follow_up"), "Date de relance"),
         "position": position,
     }
 
 
 TASK_COLS = ("title", "description", "status", "priority", "due_date", "project_id",
-             "tags", "checklist", "waiting_for", "assignee", "follow_up", "position")
+             "tags", "checklist", "waiting_for", "assignee", "with_people", "due_time", "follow_up", "position")
 
 
 def get_task(con, tid):

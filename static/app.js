@@ -325,19 +325,22 @@ function dueInfo(d, done) {
 }
 const dueChip = (t) => {
   const d = dueInfo(t.due_date, t.status === 'done');
-  return d ? `<span class="meta due ${d.cls}">${ic('calendar')}${d.label}</span>` : '';
+  return d ? `<span class="meta due ${d.cls}">${ic('calendar')}${d.label}${t.due_time ? ` · ${t.due_time}` : ''}</span>` : '';
 };
 const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const nameHue = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
-const whoChip = (t) => (t.assignee
-  ? `<span class="meta who" data-tip="Assignée à ${esc(t.assignee)}"><i class="avatar" style="--h:${nameHue(t.assignee)}">${esc(initials(t.assignee))}</i>${esc(t.assignee.split(/\s+/)[0])}</span>` : '');
-const teamNames = () => [...new Set([...(S.settings?.colleagues || []), ...S.tasks.map((t) => t.assignee).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr'));
+const avatar = (n) => `<i class="avatar" style="--h:${nameHue(n)}">${esc(initials(n))}</i>`;
+const whoChip = (t) => [
+  t.assignee ? `<span class="meta who" data-tip="Assignée à ${esc(t.assignee)}">${avatar(t.assignee)}${esc(t.assignee.split(/\s+/)[0])}</span>` : '',
+  (t.with_people || []).length ? `<span class="meta who" data-tip="Avec : ${esc(t.with_people.join(', '))}"><span class="avs">${t.with_people.slice(0, 3).map(avatar).join('')}</span>avec ${esc(t.with_people.map((n) => n.split(/\s+/)[0]).join(', '))}</span>` : '',
+].join('');
+const teamNames = () => [...new Set([...(S.settings?.colleagues || []), ...S.tasks.flatMap((t) => [t.assignee, ...(t.with_people || [])]).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr'));
 const isOpen = (t) => t.status !== 'done';
 const isLate = (t) => isOpen(t) && t.due_date && t.due_date < todayISO();
 const isDueToday = (t) => isOpen(t) && t.due_date === todayISO();
 const needsFollowUp = (t) => t.status === 'waiting' && t.follow_up && t.follow_up <= todayISO();
 const sortByUrgency = (a, b) =>
-  (a.due_date || '9999') .localeCompare(b.due_date || '9999') || PRIO[a.priority].rank - PRIO[b.priority].rank;
+  (a.due_date || '9999').localeCompare(b.due_date || '9999') || (a.due_time || '99:99').localeCompare(b.due_time || '99:99') || PRIO[a.priority].rank - PRIO[b.priority].rank;
 
 function filteredTasks() {
   const { q, project, prio, who } = S.filter;
@@ -346,10 +349,11 @@ function filteredTasks() {
     if (project === 'none' && t.project_id) return false;
     if (project && project !== 'none' && t.project_id !== Number(project)) return false;
     if (prio && t.priority !== prio) return false;
-    if (who === '@me' && t.assignee) return false;
-    if (who && who !== '@me' && t.assignee !== who) return false;
+    const people = [t.assignee, ...(t.with_people || [])].filter(Boolean);
+    if (who === '@me' && people.length) return false;
+    if (who && who !== '@me' && !people.includes(who)) return false;
     if (needle) {
-      const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for} ${t.assignee}`.toLowerCase();
+      const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for} ${t.assignee} ${(t.with_people || []).join(' ')}`.toLowerCase();
       if (!hay.includes(needle)) return false;
     }
     return true;
@@ -500,12 +504,12 @@ function renderCalendar() {
     const d = addDays(start, i);
     const day = iso(d);
     const items = list.filter((t) => t.due_date === day)
-      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || PRIO[a.priority].rank - PRIO[b.priority].rank);
+      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || (a.due_time || '99:99').localeCompare(b.due_time || '99:99') || PRIO[a.priority].rank - PRIO[b.priority].rank);
     const shown = items.slice(0, 4);
     const cls = [d.getMonth() !== m.getMonth() && 'out', day === today && 'today', !isWorkDay(d) && 'weekend'].filter(Boolean).join(' ');
     return `<div class="cal-cell ${cls}" data-date="${day}">
       <div class="cal-num">${d.getDate()}</div>
-      ${shown.map((t) => `<div class="cal-task${t.status === 'done' ? ' done' : ''}${isLate(t) ? ' late' : ''}" draggable="true" data-task="${t.id}" style="--p:${PRIO[t.priority].color}" title="${esc(t.title)}">${esc(t.title)}</div>`).join('')}
+      ${shown.map((t) => `<div class="cal-task${t.status === 'done' ? ' done' : ''}${isLate(t) ? ' late' : ''}" draggable="true" data-task="${t.id}" style="--p:${PRIO[t.priority].color}" title="${esc(t.title)}">${t.due_time ? `<b>${t.due_time}</b> ` : ''}${esc(t.title)}</div>`).join('')}
       ${items.length > 4 ? `<div class="cal-more">+${items.length - 4}</div>` : ''}
     </div>`;
   }).join('');
@@ -552,9 +556,10 @@ function openTaskForm(task = null, defaults = {}) {
     title: '', description: '', status: 'todo', priority: 'normal', due_date: '',
     project_id: S.page === 'projets' ? S.projectId : (S.filter.project && S.filter.project !== 'none' ? Number(S.filter.project) : null),
     tags: [], checklist: [], waiting_for: '', follow_up: '',
-    assignee: S.filter.who && S.filter.who !== '@me' ? S.filter.who : '', ...defaults,
+    assignee: '', with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', ...defaults,
   };
   const checklist = t.checklist.map((c) => ({ ...c }));
+  const withList = [...(t.with_people || [])];
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label || v}</option>`).join('');
   openModal(`
     <div class="modal-head">
@@ -568,12 +573,15 @@ function openTaskForm(task = null, defaults = {}) {
         <label>Statut<select name="status">${opt(Object.fromEntries(STATUSES.map((s) => [s.id, s])), t.status)}</select></label>
         <label>Priorité<select name="priority">${opt(PRIO, t.priority)}</select></label>
         <label>Échéance<input type="date" name="due_date" value="${esc(t.due_date || '')}"></label>
+        <label>Heure (facultatif)<input type="time" name="due_time" value="${esc(t.due_time || '')}"></label>
       </div>
       <div class="f-row">
         <label>Projet<select name="project_id"><option value="">Aucun</option>${S.projects.map((p) => `<option value="${p.id}" ${p.id === t.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
         <label>Assignée à<input name="assignee" list="colleagueList" maxlength="80" autocomplete="off" value="${esc(t.assignee || '')}" placeholder="Moi (vide) ou un collègue"><datalist id="colleagueList">${teamNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist></label>
         <label>Étiquettes<input name="tags" value="${esc(t.tags.join(', '))}" placeholder="intune, réseau, urgent…"></label>
       </div>
+      <div class="with-box"><span class="lbl">Avec (fait ensemble, sans leur assigner)</span><div id="withPick" class="who-pick"></div>
+        <input id="withNew" maxlength="80" placeholder="+ Ajouter une personne (Entrée)" autocomplete="off"></div>
       <div class="f-row waiting-box" id="waitBox">
         <label>En attente de<input name="waiting_for" maxlength="200" value="${esc(t.waiting_for)}" placeholder="Ex. : retour du fournisseur, validation N+1"></label>
         <label>Relancer le<input type="date" name="follow_up" value="${esc(t.follow_up || '')}"></label>
@@ -608,6 +616,26 @@ function openTaskForm(task = null, defaults = {}) {
         <button type="button" class="icon-btn" data-cl-del="${i}" title="Retirer">${ic('x')}</button>
       </div>`).join('');
   };
+  const renderWith = () => {
+    const names = [...new Set([...teamNames(), ...withList])];
+    $('#withPick').innerHTML = names.map((n) => `<button type="button" class="pick${withList.includes(n) ? ' on' : ''}" data-name="${esc(n)}">${avatar(n)}${esc(n)}</button>`).join('')
+      || '<span class="muted small">Aucun collègue pour l\'instant : tape un nom ci-dessous.</span>';
+  };
+  const addWith = () => {
+    const v = $('#withNew').value.trim();
+    if (v && !withList.some((n) => n.toLowerCase() === v.toLowerCase())) withList.push(teamNames().find((n) => n.toLowerCase() === v.toLowerCase()) || v);
+    $('#withNew').value = '';
+    renderWith();
+  };
+  renderWith();
+  $('#withPick').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-name]');
+    if (!b) return;
+    const i = withList.indexOf(b.dataset.name);
+    if (i >= 0) withList.splice(i, 1); else withList.push(b.dataset.name);
+    renderWith();
+  });
+  $('#withNew').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addWith(); } });
   renderCl();
   $('#clItems').addEventListener('change', (e) => {
     const i = e.target.dataset.clCheck;
@@ -642,6 +670,8 @@ function openTaskForm(task = null, defaults = {}) {
     ev.preventDefault();
     const pending = $('#clNew').value.trim();
     if (pending) checklist.push({ text: pending, done: false });
+    const pendingWith = $('#withNew').value.trim();
+    if (pendingWith && !withList.some((n) => n.toLowerCase() === pendingWith.toLowerCase())) withList.push(pendingWith);
     const body = {
       title: f.title.value.trim(), description: f.description.value,
       status: f.status.value, priority: f.priority.value,
@@ -650,12 +680,11 @@ function openTaskForm(task = null, defaults = {}) {
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.filter((c) => c.text.trim()),
       waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
-      assignee: f.assignee.value.trim(),
+      assignee: f.assignee.value.trim(), with_people: withList, due_time: f.due_time.value || null,
     };
     try {
-      if (body.assignee && !teamNames().some((n) => n.toLowerCase() === body.assignee.toLowerCase())) {
-        S.settings = await api('settings', { method: 'PUT', body: { colleagues: [...(S.settings.colleagues || []), body.assignee] } });
-      }
+      const fresh = [body.assignee, ...withList].filter((n) => n && !teamNames().some((x) => x.toLowerCase() === n.toLowerCase()));
+      if (fresh.length) S.settings = await api('settings', { method: 'PUT', body: { colleagues: [...(S.settings.colleagues || []), ...fresh] } });
       if (task) await api(`tasks/${task.id}`, { method: 'PUT', body });
       else await api('tasks', { method: 'POST', body });
       closeModal();
@@ -1138,7 +1167,7 @@ function buildReport() {
     lines.push('');
     lines.push(`${title} (${list.length})`);
     if (!list.length) lines.push('  - aucune');
-    list.forEach((t) => lines.push(`  - ${pname(t)}${t.title}${t.assignee ? ` (${t.assignee})` : ''}${extra(t)}`));
+    list.forEach((t) => lines.push(`  - ${pname(t)}${t.title}${t.assignee ? ` (${t.assignee})` : ''}${(t.with_people || []).length ? ` (avec ${t.with_people.join(', ')})` : ''}${extra(t)}`));
   };
   section('TÂCHES TERMINÉES', done);
   section('EN COURS', doing, (t) => (t.due_date ? ` — échéance ${fmtShort(t.due_date)}` : ''));
