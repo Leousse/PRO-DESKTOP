@@ -64,3 +64,7 @@ Une fois le fichier Avancement relié (Paramètres → chemin + nom de la feuill
 - le tableau CALENDRIER : RDV par jour, par statut, type, service, technicien, et la liste complète, avec filtres (période, type, statut, service, technicien, recherche).
 
 Le bouton « Personnaliser » active un mode où chaque bloc a une barre (monter, descendre, masquer) et où l'on peut ajouter ses propres graphiques sur les RDV (par type, statut, service, technicien, personne, poste, jour de la semaine ; en barres ou en anneau). Le rendu reste visible pendant les changements et le choix est gardé sur le PC. Le bouton « Relire le fichier » recharge les données ; le fichier n'est jamais modifié.
+
+## Tâches assignées aux collègues
+
+Chaque tâche a un champ **Assignée à** (vide = c'est pour toi). La liste des collègues se gère dans Paramètres → Équipe, et un nouveau nom tapé dans une tâche y est ajouté tout seul. Les cartes affichent les initiales de la personne, un filtre « Toute l'équipe / Moi / une personne » est dans la barre des tâches, et le rapport de semaine indique l'assigné. C'est un simple repère sur ton tableau : rien n'est envoyé aux collègues.

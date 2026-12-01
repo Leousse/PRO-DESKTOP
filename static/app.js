@@ -159,7 +159,7 @@ const S = {
   page: 'accueil', projectId: null, projectLog: [],
   taskView: 'kanban',
   calMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-  filter: { q: '', project: '', prio: '' },
+  filter: { q: '', project: '', prio: '', who: '' },
   showAllDone: false,
   drag: null,
   update: null,
@@ -327,6 +327,11 @@ const dueChip = (t) => {
   const d = dueInfo(t.due_date, t.status === 'done');
   return d ? `<span class="meta due ${d.cls}">${ic('calendar')}${d.label}</span>` : '';
 };
+const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+const nameHue = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const whoChip = (t) => (t.assignee
+  ? `<span class="meta who" data-tip="Assignée à ${esc(t.assignee)}"><i class="avatar" style="--h:${nameHue(t.assignee)}">${esc(initials(t.assignee))}</i>${esc(t.assignee.split(/\s+/)[0])}</span>` : '');
+const teamNames = () => [...new Set([...(S.settings?.colleagues || []), ...S.tasks.map((t) => t.assignee).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr'));
 const isOpen = (t) => t.status !== 'done';
 const isLate = (t) => isOpen(t) && t.due_date && t.due_date < todayISO();
 const isDueToday = (t) => isOpen(t) && t.due_date === todayISO();
@@ -335,14 +340,16 @@ const sortByUrgency = (a, b) =>
   (a.due_date || '9999') .localeCompare(b.due_date || '9999') || PRIO[a.priority].rank - PRIO[b.priority].rank;
 
 function filteredTasks() {
-  const { q, project, prio } = S.filter;
+  const { q, project, prio, who } = S.filter;
   const needle = q.trim().toLowerCase();
   return S.tasks.filter((t) => {
     if (project === 'none' && t.project_id) return false;
     if (project && project !== 'none' && t.project_id !== Number(project)) return false;
     if (prio && t.priority !== prio) return false;
+    if (who === '@me' && t.assignee) return false;
+    if (who && who !== '@me' && t.assignee !== who) return false;
     if (needle) {
-      const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for}`.toLowerCase();
+      const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for} ${t.assignee}`.toLowerCase();
       if (!hay.includes(needle)) return false;
     }
     return true;
@@ -357,6 +364,7 @@ function taskCard(t, { compact = false } = {}) {
     t.priority === 'urgent' || t.priority === 'high'
       ? `<span class="meta prio" style="--c:${PRIO[t.priority].color}">${ic('flag')}${PRIO[t.priority].label}</span>` : '',
     dueChip(t),
+    whoChip(t),
     t.checklist.length ? `<span class="meta${clDone === t.checklist.length ? ' ok' : ''}">${ic('check')}${clDone}/${t.checklist.length}</span>` : '',
     t.status === 'waiting' && (t.waiting_for || t.follow_up)
       ? `<span class="meta wait${needsFollowUp(t) ? ' late' : ''}">${ic('hourglass')}${esc(t.waiting_for)}${t.follow_up ? `${t.waiting_for ? ' · ' : ''}relance ${fmtShort(t.follow_up)}` : ''}</span>` : '',
@@ -527,6 +535,10 @@ function renderTasks() {
   sel.innerHTML = `<option value="">Tous les projets</option><option value="none">Sans projet</option>` +
     S.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   sel.value = cur;
+  const who = $('#filterWho');
+  who.innerHTML = `<option value="">Toute l'équipe</option><option value="@me">Moi</option>${teamNames().map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}`;
+  who.value = S.filter.who;
+  if (who.value !== S.filter.who) { S.filter.who = ''; who.value = ''; }
   $('#viewKanban').classList.toggle('on', S.taskView === 'kanban');
   $('#viewCal').classList.toggle('on', S.taskView === 'calendar');
   $('#kanban').hidden = S.taskView !== 'kanban';
@@ -539,7 +551,8 @@ function openTaskForm(task = null, defaults = {}) {
   const t = task ? structuredClone(task) : {
     title: '', description: '', status: 'todo', priority: 'normal', due_date: '',
     project_id: S.page === 'projets' ? S.projectId : (S.filter.project && S.filter.project !== 'none' ? Number(S.filter.project) : null),
-    tags: [], checklist: [], waiting_for: '', follow_up: '', ...defaults,
+    tags: [], checklist: [], waiting_for: '', follow_up: '',
+    assignee: S.filter.who && S.filter.who !== '@me' ? S.filter.who : '', ...defaults,
   };
   const checklist = t.checklist.map((c) => ({ ...c }));
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label || v}</option>`).join('');
@@ -558,6 +571,7 @@ function openTaskForm(task = null, defaults = {}) {
       </div>
       <div class="f-row">
         <label>Projet<select name="project_id"><option value="">Aucun</option>${S.projects.map((p) => `<option value="${p.id}" ${p.id === t.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label>Assignée à<input name="assignee" list="colleagueList" maxlength="80" autocomplete="off" value="${esc(t.assignee || '')}" placeholder="Moi (vide) ou un collègue"><datalist id="colleagueList">${teamNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist></label>
         <label>Étiquettes<input name="tags" value="${esc(t.tags.join(', '))}" placeholder="intune, réseau, urgent…"></label>
       </div>
       <div class="f-row waiting-box" id="waitBox">
@@ -636,8 +650,12 @@ function openTaskForm(task = null, defaults = {}) {
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.filter((c) => c.text.trim()),
       waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
+      assignee: f.assignee.value.trim(),
     };
     try {
+      if (body.assignee && !teamNames().some((n) => n.toLowerCase() === body.assignee.toLowerCase())) {
+        S.settings = await api('settings', { method: 'PUT', body: { colleagues: [...(S.settings.colleagues || []), body.assignee] } });
+      }
       if (task) await api(`tasks/${task.id}`, { method: 'PUT', body });
       else await api('tasks', { method: 'POST', body });
       closeModal();
@@ -771,6 +789,7 @@ function taskLine(t, showProject = false) {
       ${t.status === 'waiting' && t.waiting_for ? `<span class="meta wait${needsFollowUp(t) ? ' late' : ''}">${ic('hourglass')}${esc(t.waiting_for)}</span>` : ''}
       ${t.status === 'waiting' && t.follow_up ? `<span class="meta${needsFollowUp(t) ? ' late' : ''}">relance ${fmtShort(t.follow_up)}</span>` : ''}
       ${dueChip(t)}
+      ${whoChip(t)}
       ${p ? `<span class="meta proj"><i class="pdot" style="--c:${p.color}"></i>${esc(p.name)}</span>` : ''}
     </span>
   </div>`;
@@ -1119,7 +1138,7 @@ function buildReport() {
     lines.push('');
     lines.push(`${title} (${list.length})`);
     if (!list.length) lines.push('  - aucune');
-    list.forEach((t) => lines.push(`  - ${pname(t)}${t.title}${extra(t)}`));
+    list.forEach((t) => lines.push(`  - ${pname(t)}${t.title}${t.assignee ? ` (${t.assignee})` : ''}${extra(t)}`));
   };
   section('TÂCHES TERMINÉES', done);
   section('EN COURS', doing, (t) => (t.due_date ? ` — échéance ${fmtShort(t.due_date)}` : ''));
@@ -1162,6 +1181,7 @@ function renderSettings() {
   f.daily_target.value = s.daily_target;
   f.rdv_path.value = s.rdv_path || '';
   f.rdv_sheet.value = s.rdv_sheet || '';
+  f.colleagues.value = (s.colleagues || []).join('\n');
   const [m = ['', ''], a = ['', '']] = s.schedule;
   [f.m_start.value, f.m_end.value, f.a_start.value, f.a_end.value] = [m[0], m[1], a[0], a[1]];
   $('#dayPick').innerHTML = DAY_LETTER.map((l, i) =>
@@ -1765,6 +1785,7 @@ function bind() {
   $('#viewCal').addEventListener('click', () => setTaskView('calendar'));
   $('#taskSearch').addEventListener('input', (e) => { S.filter.q = e.target.value; renderTasks(); });
   $('#filterProject').addEventListener('change', (e) => { S.filter.project = e.target.value; renderTasks(); });
+  $('#filterWho').addEventListener('change', (e) => { S.filter.who = e.target.value; renderTasks(); });
   $('#filterPrio').addEventListener('change', (e) => { S.filter.prio = e.target.value; renderTasks(); });
   bindTaskDnD();
 
@@ -1778,6 +1799,7 @@ function bind() {
       S.settings = await api('settings', { method: 'PUT', body: {
         weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), schedule, work_days,
         rdv_path: f.rdv_path.value, rdv_sheet: f.rdv_sheet.value,
+        colleagues: f.colleagues.value.split('\n'),
       } });
       toast('Paramètres enregistrés', 'ok');
       S.rdv = null; S.rdvError = ''; loadRdv({ force: true });

@@ -686,3 +686,7 @@ textarea.report { width: 100%; font-family: var(--mono); font-size: 12.5px; line
   .row { grid-template-columns: 1fr auto; }
   .row .pause, .row .note { display: none; }
 }
+
+/* ============================================================ Tâches assignées */
+.meta.who { color: var(--text); }
+.avatar { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: hsl(var(--h) 55% 46%); color: #fff; font-style: normal; font-size: 9.5px; font-weight: 750; letter-spacing: 0; flex: none; }

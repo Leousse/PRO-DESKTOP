@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -75,6 +75,7 @@ DEFAULT_SETTINGS = {
     "daily_target": "7",
     "schedule": json.dumps([["09:00", "12:30"], ["14:00", "17:30"]]),
     "work_days": json.dumps([1, 2, 3, 4, 5]),  # 1 = lundi ... 7 = dimanche
+    "colleagues": "[]",
 }
 
 SCHEMA = """
@@ -122,6 +123,7 @@ CREATE TABLE IF NOT EXISTS tasks(
     tags        TEXT NOT NULL DEFAULT '[]',
     checklist   TEXT NOT NULL DEFAULT '[]',
     waiting_for TEXT NOT NULL DEFAULT '',
+    assignee    TEXT NOT NULL DEFAULT '',
     follow_up   TEXT,
     position    REAL NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
@@ -181,6 +183,8 @@ def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tx() as con:
         con.executescript(SCHEMA)
+        if "assignee" not in [r[1] for r in con.execute("PRAGMA table_info(tasks)")]:
+            con.execute("ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")  # v0.6 : taches assignees
         for k, v in DEFAULT_SETTINGS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v))
 
@@ -209,6 +213,7 @@ def public_settings(con):
         "work_days": json.loads(get_setting(con, "work_days")),
         "rdv_path": get_setting(con, "rdv_path") or "",
         "rdv_sheet": get_setting(con, "rdv_sheet") or "",
+        "colleagues": json.loads(get_setting(con, "colleagues") or "[]"),
     }
 
 
@@ -349,6 +354,15 @@ def clean_settings(body):
     for key in ("rdv_path", "rdv_sheet"):
         if key in body:
             out[key] = text(body[key], 500).strip('"')
+    if "colleagues" in body:
+        names = []
+        for n in body["colleagues"] if isinstance(body["colleagues"], list) else []:
+            n = text(n, 80).strip()
+            if n and n.lower() not in [x.lower() for x in names]:
+                names.append(n)
+        if len(names) > 80:
+            raise ApiError(400, "80 collègues maximum")
+        out["colleagues"] = json.dumps(names, ensure_ascii=False)
     if "work_days" in body:
         wd = body["work_days"]
         if not isinstance(wd, list) or not all(isinstance(x, int) and 1 <= x <= 7 for x in wd):
@@ -364,7 +378,7 @@ def row_to_task(r):
         "status": r["status"], "priority": r["priority"], "due_date": r["due_date"],
         "project_id": r["project_id"], "tags": json.loads(r["tags"]),
         "checklist": json.loads(r["checklist"]), "waiting_for": r["waiting_for"],
-        "follow_up": r["follow_up"], "position": r["position"],
+        "assignee": r["assignee"], "follow_up": r["follow_up"], "position": r["position"],
         "created_at": r["created_at"], "done_at": r["done_at"],
     }
 
@@ -411,13 +425,14 @@ def clean_task(con, d):
         "tags": json.dumps(tags, ensure_ascii=False),
         "checklist": json.dumps(checklist, ensure_ascii=False),
         "waiting_for": text(d.get("waiting_for"), 200),
+        "assignee": text(d.get("assignee"), 80).strip(),
         "follow_up": opt_date(d.get("follow_up"), "Date de relance"),
         "position": position,
     }
 
 
 TASK_COLS = ("title", "description", "status", "priority", "due_date", "project_id",
-             "tags", "checklist", "waiting_for", "follow_up", "position")
+             "tags", "checklist", "waiting_for", "assignee", "follow_up", "position")
 
 
 def get_task(con, tid):
