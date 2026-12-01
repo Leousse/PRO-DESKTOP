@@ -5,11 +5,17 @@ const TYPES = {
   travail:     { label: 'Travail',     color: 'var(--c-travail)' },
   teletravail: { label: 'Télétravail', color: 'var(--c-tele)' },
   ecole:       { label: 'École',       color: 'var(--c-ecole)' },
-  conge:       { label: 'Congé',       color: 'var(--c-conge)' },
+  conge:       { label: 'CP',          color: 'var(--c-conge)' },
   ferie:       { label: 'Férié',       color: 'var(--c-ferie)' },
   recup:       { label: 'Récup',       color: 'var(--c-recup)' },
+  rtt:         { label: 'RTT',         color: 'var(--c-rtt)' },
+  formation:   { label: 'Formation',   color: 'var(--c-formation)' },
+  maladie:     { label: 'Maladie',     color: 'var(--c-maladie)' },
+  deplacement: { label: 'Déplacement', color: 'var(--c-depl)' },
 };
-const CREDITED = ['ecole', 'conge', 'ferie'];
+const CREDITED = ['ecole', 'conge', 'ferie', 'rtt', 'formation', 'maladie'];
+const REPEATS = { '': 'Ne se répète pas', weekdays: 'Chaque jour ouvré', weekly: 'Chaque semaine', biweekly: 'Toutes les 2 semaines', monthly: 'Chaque mois' };
+const PORTIONS = { '': 'Journée entière', am: 'Matin', pm: 'Après-midi' };
 const STATUSES = [
   { id: 'todo',    label: 'À faire',    color: 'var(--muted)' },
   { id: 'doing',   label: 'En cours',   color: 'var(--accent)' },
@@ -188,7 +194,10 @@ function timerSeconds() {
 }
 
 function entryMinutes(e) {
-  if (!e.start) return CREDITED.includes(e.type) ? S.settings.daily_target * 60 : 0;
+  let full = S.settings.daily_target * 60;
+  if (e.portion === 'am' || e.portion === 'pm') full /= 2;
+  if (e.type === 'ecole') return full; // l'école compte toujours l'objectif : jamais d'heures supp
+  if (!e.start) return CREDITED.includes(e.type) ? full : 0;
   if (!e.end) return S.timer.running && S.timer.entry.id === e.id ? timerSeconds() / 60 : 0;
   let d = toMin(e.end) - toMin(e.start);
   if (d < 0) d += 1440;
@@ -368,6 +377,7 @@ function taskCard(t, { compact = false } = {}) {
     t.priority === 'urgent' || t.priority === 'high'
       ? `<span class="meta prio" style="--c:${PRIO[t.priority].color}">${ic('flag')}${PRIO[t.priority].label}</span>` : '',
     dueChip(t),
+    t.repeat ? `<span class="meta" data-tip="${esc(REPEATS[t.repeat])} : la prochaine est recréée à la clôture">↻ ${esc(REPEATS[t.repeat].replace('Chaque ', '').replace('Toutes les ', ''))}</span>` : '',
     whoChip(t),
     t.checklist.length ? `<span class="meta${clDone === t.checklist.length ? ' ok' : ''}">${ic('check')}${clDone}/${t.checklist.length}</span>` : '',
     t.status === 'waiting' && (t.waiting_for || t.follow_up)
@@ -389,7 +399,8 @@ async function saveTask(id, patch, { silent = false } = {}) {
   try {
     const res = await api(`tasks/${id}`, { method: 'PUT', body: patch });
     Object.assign(taskById(id) || {}, res);
-    if (!silent) toast('Tâche mise à jour', 'ok');
+    if (res.spawned) toast('Tâche terminée : la prochaine occurrence est créée', 'ok');
+    else if (!silent) toast('Tâche mise à jour', 'ok');
     await refresh();
   } catch (e) { fail(e); refresh(); }
 }
@@ -556,7 +567,7 @@ function openTaskForm(task = null, defaults = {}) {
     title: '', description: '', status: 'todo', priority: 'normal', due_date: '',
     project_id: S.page === 'projets' ? S.projectId : (S.filter.project && S.filter.project !== 'none' ? Number(S.filter.project) : null),
     tags: [], checklist: [], waiting_for: '', follow_up: '',
-    assignee: '', with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', ...defaults,
+    assignee: '', with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', repeat: '', ...defaults,
   };
   const checklist = t.checklist.map((c) => ({ ...c }));
   const withList = [...(t.with_people || [])];
@@ -567,6 +578,7 @@ function openTaskForm(task = null, defaults = {}) {
       ${task ? `<span class="muted small">Créée le ${fmtDateTime(task.created_at)}${task.done_at ? ` · terminée le ${fmtDateTime(task.done_at)}` : ''}</span>` : ''}
     </div>
     <form id="taskForm" class="wide">
+      ${!task && (S.settings.task_templates || []).length ? `<label>Partir d'un modèle<select id="tplPick"><option value="">— Aucun —</option>${S.settings.task_templates.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       <label>Titre<input name="title" required maxlength="300" value="${esc(t.title)}" placeholder="Ex. : Migrer les postes du service compta"></label>
       <div class="f-row"><label>Description<textarea name="description" rows="3" placeholder="Détails, liens, numéros de ticket…">${esc(t.description)}</textarea></label></div>
       <div class="f-row">
@@ -574,6 +586,7 @@ function openTaskForm(task = null, defaults = {}) {
         <label>Priorité<select name="priority">${opt(PRIO, t.priority)}</select></label>
         <label>Échéance<input type="date" name="due_date" value="${esc(t.due_date || '')}"></label>
         <label>Heure (facultatif)<input type="time" name="due_time" value="${esc(t.due_time || '')}"></label>
+        <label>Répétition<select name="repeat">${Object.entries(REPEATS).map(([k, l]) => `<option value="${k}" ${k === (t.repeat || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
       <div class="f-row">
         <label>Projet<select name="project_id"><option value="">Aucun</option>${S.projects.map((p) => `<option value="${p.id}" ${p.id === t.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
@@ -593,7 +606,7 @@ function openTaskForm(task = null, defaults = {}) {
         <input id="clNew" placeholder="+ Ajouter un élément (Entrée)" maxlength="300">
       </div>
       <div class="f-actions split">
-        <div>${task ? `<button type="button" class="btn danger" id="delTask">${ic('trash')}Supprimer</button>` : ''}</div>
+        <div class="f-actions-l">${task ? `<button type="button" class="btn danger" id="delTask">${ic('trash')}Supprimer</button>` : ''}<button type="button" class="btn ghost" id="saveTpl" title="Garde le titre, la description, la priorité, les étiquettes et la checklist pour créer d'autres tâches identiques">Enregistrer comme modèle</button></div>
         <div class="f-actions-r">
           <button type="button" class="btn ghost" data-close>Annuler</button>
           <button type="submit" class="btn primary">Enregistrer</button>
@@ -656,6 +669,30 @@ function openTaskForm(task = null, defaults = {}) {
     if (v) { checklist.push({ text: v, done: false }); e.target.value = ''; renderCl(); }
   });
 
+  $('#tplPick')?.addEventListener('change', (e) => {
+    const tp = S.settings.task_templates.find((x) => x.id === e.target.value);
+    if (!tp) return;
+    f.title.value = tp.title || tp.name;
+    f.description.value = tp.description || '';
+    f.priority.value = tp.priority || 'normal';
+    f.tags.value = (tp.tags || []).join(', ');
+    checklist.splice(0, checklist.length, ...(tp.checklist || []).map((x) => ({ text: x, done: false })));
+    renderCl();
+  });
+  $('#saveTpl').addEventListener('click', async () => {
+    const title = f.title.value.trim();
+    if (!title) return toast('Donne d\'abord un titre à la tâche', 'err');
+    const tpl = {
+      id: `tpl-${Date.now()}`, name: title, title, description: f.description.value, priority: f.priority.value,
+      tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
+      checklist: checklist.map((c) => c.text.trim()).filter(Boolean),
+    };
+    try {
+      S.settings = await api('settings', { method: 'PUT', body: { task_templates: [...(S.settings.task_templates || []), tpl] } });
+      toast(`Modèle « ${title} » enregistré`, 'ok');
+    } catch (err) { fail(err); }
+  });
+
   $('#delTask')?.addEventListener('click', async (e) => {
     if (!armed(e.currentTarget, 'Confirmer la suppression')) return;
     try {
@@ -680,7 +717,7 @@ function openTaskForm(task = null, defaults = {}) {
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.filter((c) => c.text.trim()),
       waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
-      assignee: f.assignee.value.trim(), with_people: withList, due_time: f.due_time.value || null,
+      assignee: f.assignee.value.trim(), with_people: withList, due_time: f.due_time.value || null, repeat: f.repeat.value,
     };
     try {
       const fresh = [body.assignee, ...withList].filter((n) => n && !teamNames().some((x) => x.toLowerCase() === n.toLowerCase()));
@@ -776,6 +813,7 @@ function renderProjectDetail() {
         ${p.start_date || p.end_date ? `<p class="sub small">${p.start_date ? `Début : ${fmtShort(p.start_date)}` : ''}${p.start_date && p.end_date ? ' · ' : ''}${p.end_date ? `Fin prévue : ${fmtShort(p.end_date)}` : ''}</p>` : ''}
       </div>
       <div class="actions">
+        ${p.avancement && modOn('avancement') ? `<a class="btn ghost" href="#/projets/${p.id}/avancement">${ic('chart')}Avancement</a>` : ''}
         <button type="button" class="btn ghost" id="editProject">${ic('edit')}Modifier</button>
         <button type="button" class="btn primary" data-new-task>${ic('plus')}Tâche</button>
       </div>
@@ -825,7 +863,7 @@ function taskLine(t, showProject = false) {
 }
 
 function openProjectForm(p = null) {
-  const v = p ? structuredClone(p) : { name: '', description: '', color: PROJECT_COLORS[S.projects.length % PROJECT_COLORS.length], status: 'active', start_date: '', end_date: '', counters: {}, excel: { path: '', sheet: '', cells: {} } };
+  const v = p ? structuredClone(p) : { name: '', description: '', color: PROJECT_COLORS[S.projects.length % PROJECT_COLORS.length], status: 'active', start_date: '', end_date: '', counters: {}, excel: { path: '', sheet: '', rdv_sheet: '', cells: {} } };
   const ex = v.excel || { cells: {} };
   openModal(`
     <div class="modal-head"><h2>${p ? 'Modifier le projet' : 'Nouveau projet'}</h2></div>
@@ -849,7 +887,7 @@ function openProjectForm(p = null) {
         <summary>Lien avec ton fichier Excel <span class="muted">(optionnel)</span></summary>
         <p class="hint">Le bouton « Synchroniser » lit ces cellules dans ton classeur (.xlsx ou .xlsm) et met à jour les compteurs. Le fichier n'est jamais modifié et peut rester ouvert par un collègue. Astuce : Maj + clic droit sur le fichier, puis « Copier en tant que chemin d'accès ».</p>
         <label>Chemin du fichier<input name="x_path" value="${esc(ex.path || '')}" placeholder="\\\\serveur\\partage\\Informatique\\Avancement.xlsm"></label>
-        <div class="f-row"><label>Nom de la feuille<input name="x_sheet" value="${esc(ex.sheet || '')}" placeholder="Avancement"></label></div>
+        <div class="f-row"><label>Nom de la feuille des compteurs<input name="x_sheet" value="${esc(ex.sheet || '')}" placeholder="Avancement"></label><label>Feuille du calendrier des RDV (si différente)<input name="x_rdv" value="${esc(ex.rdv_sheet || '')}" placeholder="Même feuille par défaut"></label></div>
         <div class="f-row">${COUNTERS.map((k) => `<label>Cellule « ${k.label} »<input name="x_${k.id}" value="${esc(ex.cells?.[k.id] || '')}" placeholder="ex. B4" maxlength="10"></label>`).join('')}</div>
       </details>
 
@@ -882,7 +920,7 @@ function openProjectForm(p = null) {
     const body = {
       name: f.name.value, description: f.description.value, status: f.status.value,
       color: f.color.value, start_date: f.start_date.value || null, end_date: f.end_date.value || null,
-      counters, excel: { path: f.x_path.value.trim(), sheet: f.x_sheet.value.trim(), cells },
+      counters, excel: { path: f.x_path.value.trim(), sheet: f.x_sheet.value.trim(), rdv_sheet: f.x_rdv.value.trim(), cells },
     };
     try {
       const res = p ? await api(`projects/${p.id}`, { method: 'PUT', body }) : await api('projects', { method: 'POST', body });
@@ -952,7 +990,7 @@ function renderRdv() {
   }
   if (!r) { el.innerHTML = `${head()}<div class="empty-mini">Lecture du fichier…</div>`; return; }
   if (!r.configured) {
-    el.innerHTML = `<div class="card-head"><h3>Interventions</h3></div><div class="empty-mini">Relie ton fichier Avancement pour voir ici les RDV du jour. <a class="link" href="#/parametres">Ouvrir les paramètres</a></div>`;
+    el.innerHTML = `<div class="card-head"><h3>Interventions</h3></div><div class="empty-mini">Relie un fichier Excel d'avancement à un projet (bouton « Modifier » du projet) pour voir ici les RDV du jour. <a class="link" href="#/projets">Ouvrir les projets</a></div>`;
     return;
   }
   const nextLabel = cap(fmtDay(parseISO(r.next_date), { weekday: 'long' }));
@@ -1026,11 +1064,11 @@ function renderDays() {
       const live = S.timer.running && S.timer.entry.id === e.id;
       const times = e.start
         ? `${e.start} → ${e.end || (live ? '<span class="pulse"></span>en cours' : '…')}`
-        : '<span class="muted">Journée entière</span>';
+        : `<span class="muted">${PORTIONS[e.portion || '']}</span>`;
       return `<div class="row${live ? ' live' : ''}" data-id="${e.id}">
         <span class="chip" style="--c:${TYPES[e.type].color}">${TYPES[e.type].label}</span>
         <span class="times">${times}</span>
-        <span class="pause">${e.pause_min ? `pause ${e.pause_min} min` : ''}</span>
+        <span class="pause" title="${e.lunch_start ? `Midi ${e.lunch_start}–${e.lunch_end} + pauses courtes ${e.breaks_min} min` : ''}">${e.type === 'ecole' ? '= objectif' : e.pause_min ? `pause ${e.pause_min} min` : ''}</span>
         <span class="note" title="${esc(e.note)}">${esc(e.note)}</span>
         <span class="dur">${fmtH(entryMinutes(e))}</span>
         <span class="row-tools">
@@ -1044,6 +1082,7 @@ function renderDays() {
         <div class="day-title">${cap(fmtDay(d))}${day === today ? '<span class="badge">Aujourd\'hui</span>' : ''}</div>
         <div class="day-tools">
           <span class="day-total">${list.length ? fmtH(sumMin(list)) : ''}</span>
+          <button class="icon-btn" data-act="mark" title="Marquer la journée comme… (CP, RTT, école…)">${ic('flag')}</button>
           <button class="icon-btn" data-act="template" title="Remplir avec la journée type">${ic('template')}</button>
           <button class="icon-btn" data-act="add" title="Ajouter une entrée">${ic('plus')}</button>
         </div>
@@ -1055,14 +1094,21 @@ function renderDays() {
 }
 
 function typeHint(type, hasTimes) {
+  const h = fmtH(S.settings.daily_target * 60);
+  if (type === 'ecole') return `L'école compte toujours ${h} (objectif journalier), quelles que soient les heures saisies : elle ne génère jamais d'heures supp.`;
   if (type === 'recup') return "Une journée de récup compte 0 h : elle consomme ton solde d'heures.";
-  if (CREDITED.includes(type) && !hasTimes) return `Sans horaires, la journée compte pour ${fmtH(S.settings.daily_target * 60)} (objectif journalier).`;
+  if (CREDITED.includes(type) && !hasTimes) return `Sans horaires, ce type compte pour ${h} (objectif journalier), ou la moitié pour une demi-journée.`;
   if (CREDITED.includes(type)) return 'Laisse les horaires vides pour compter une journée complète.';
   return '';
 }
 
+const lunchDefault = () => { const sch = S.settings.schedule; return sch.length >= 2 ? [sch[0][1], sch[1][0]] : null; };
+const addMin = (hm, m) => { const t = (toMin(hm) + m + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+
 function openEntryForm(entry = null, defaults = {}) {
-  const e = entry || { date: todayISO(), type: 'travail', start: '', end: '', pause_min: 0, note: '', ...defaults };
+  const e = entry || { date: todayISO(), type: 'travail', start: '', end: '', pause_min: 0, note: '', lunch_start: null, lunch_end: null, breaks_min: 0, portion: '', ...defaults };
+  const legacy = entry && !entry.lunch_start && !entry.breaks_min && entry.pause_min > 0; // ancienne pause saisie en minutes
+  const lunchDef = lunchDefault();
   const options = Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === e.type ? 'selected' : ''}>${t.label}</option>`).join('');
   openModal(`
     <div class="modal-head"><h2>${entry ? "Modifier l'entrée" : 'Nouvelle entrée'}</h2></div>
@@ -1070,36 +1116,132 @@ function openEntryForm(entry = null, defaults = {}) {
       <div class="f-row">
         <label>Date<input type="date" name="date" value="${esc(e.date)}" required></label>
         <label>Type<select name="type">${options}</select></label>
+        <label id="portionBox">Durée<select name="portion">${Object.entries(PORTIONS).map(([k, l]) => `<option value="${k}" ${k === (e.portion || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
       <div class="f-row">
         <label>Début<input type="time" name="start" value="${esc(e.start || '')}"></label>
         <label>Fin<input type="time" name="end" value="${esc(e.end || '')}"></label>
-        <label>Pause (min)<input type="number" name="pause_min" min="0" step="5" value="${e.pause_min || 0}"></label>
+        <label>Pauses courtes (min)<input type="number" name="breaks_min" min="0" max="600" step="5" value="${entry ? (legacy ? entry.pause_min : (entry.breaks_min || 0)) : S.settings.short_breaks_min}"></label>
+      </div>
+      <div class="lunch-box">
+        <span class="lbl">Pause du midi</span>
+        <div class="lunch-row">
+          <input type="time" name="lunch_start" value="${esc(e.lunch_start || '')}" aria-label="Début de la pause du midi">
+          <span>→</span>
+          <input type="time" name="lunch_end" value="${esc(e.lunch_end || '')}" aria-label="Fin de la pause du midi">
+          <span class="quick">
+            ${[30, 45, 60, 90].map((m) => `<button type="button" data-lunch="${m}">${m >= 60 ? `${m / 60 === 1 ? '1 h' : '1 h 30'}` : `${m} min`}</button>`).join('')}
+            <button type="button" data-lunch="0">Aucune</button>
+          </span>
+        </div>
       </div>
       <div class="f-row"><label>Note<textarea name="note" rows="2" placeholder="Ex. : intervention sur site, réunion migration…">${esc(e.note)}</textarea></label></div>
-      <p class="hint" id="typeHint" style="margin-top:10px"></p>
+      <p class="sum" id="entrySum"></p>
+      <p class="hint" id="typeHint" style="margin-top:6px"></p>
       <div class="f-actions">
         <button type="button" class="btn ghost" data-close>Annuler</button>
         <button type="submit" class="btn primary">Enregistrer</button>
       </div>
     </form>`);
   const f = $('#entryForm');
-  const updHint = () => { $('#typeHint').textContent = typeHint(f.type.value, !!f.start.value); };
-  f.addEventListener('input', updHint);
-  updHint();
+  let touched = !!entry; // l'ajustement automatique ne s'applique qu'aux nouvelles entrées
+  const read = () => {
+    const hasSpan = f.start.value && f.end.value;
+    const lunchOn = hasSpan && f.lunch_start.value && f.lunch_end.value;
+    return {
+      date: f.date.value, type: f.type.value, start: f.start.value || null, end: f.end.value || null,
+      lunch_start: lunchOn ? f.lunch_start.value : null, lunch_end: lunchOn ? f.lunch_end.value : null,
+      breaks_min: Number(f.breaks_min.value || 0), portion: CREDITED.includes(f.type.value) || f.type.value === 'recup' ? f.portion.value : '', note: f.note.value.trim(),
+    };
+  };
+  const auto = () => {
+    if (touched) return;
+    const s = f.start.value, en = f.end.value;
+    if (lunchDef && s && en && toMin(s) <= toMin(lunchDef[0]) && toMin(en) >= toMin(lunchDef[1])) {
+      [f.lunch_start.value, f.lunch_end.value] = lunchDef;
+    } else { f.lunch_start.value = ''; f.lunch_end.value = ''; }
+    let span = s && en ? toMin(en) - toMin(s) : null;
+    if (span !== null && span < 0) span += 1440;
+    const full = S.settings.short_breaks_min;
+    f.breaks_min.value = span === null || span >= 360 ? full : span >= 180 ? Math.round(full / 2) : 0;
+  };
+  const upd = () => {
+    const b = read();
+    const lunch = b.lunch_start ? toMin(b.lunch_end) - toMin(b.lunch_start) : 0;
+    const pause = Math.max(0, lunch) + b.breaks_min;
+    $('#portionBox').hidden = !(CREDITED.includes(b.type) || b.type === 'recup');
+    const m = entryMinutes({ ...b, pause_min: pause, id: -1 });
+    let txt = '';
+    if (b.start && b.end) txt = `Pause totale : ${pause} min (midi ${Math.max(0, lunch)} + pauses courtes ${b.breaks_min}) · Temps compté : ${fmtH(m)}`;
+    else if (CREDITED.includes(b.type) || b.type === 'recup') txt = `Temps compté : ${fmtH(m)}`;
+    $('#entrySum').textContent = txt;
+    $('#typeHint').textContent = typeHint(b.type, !!b.start);
+  };
+  f.addEventListener('input', (ev) => {
+    if (['lunch_start', 'lunch_end', 'breaks_min'].includes(ev.target.name)) touched = true;
+    else if (['start', 'end', 'type'].includes(ev.target.name)) auto();
+    upd();
+  });
+  f.addEventListener('click', (ev) => {
+    const q = ev.target.closest('[data-lunch]');
+    if (!q) return;
+    touched = true;
+    const m = Number(q.dataset.lunch);
+    if (!m) { f.lunch_start.value = ''; f.lunch_end.value = ''; } else {
+      const st = f.lunch_start.value || (lunchDef ? lunchDef[0] : '12:30');
+      f.lunch_start.value = st;
+      f.lunch_end.value = addMin(st, m);
+    }
+    upd();
+  });
+  auto();
+  upd();
   f.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const body = {
-      date: f.date.value, type: f.type.value,
-      start: f.start.value || null, end: f.end.value || null,
-      pause_min: Number(f.pause_min.value || 0), note: f.note.value.trim(),
-    };
+    const body = read();
     if (body.end && !body.start) return toast('Indique une heure de début', 'err');
+    if (!!f.lunch_start.value !== !!f.lunch_end.value) return toast('Indique le début et la fin de la pause du midi', 'err');
+    if (body.lunch_start && (toMin(body.lunch_start) < toMin(body.start) || toMin(body.lunch_end) > toMin(body.end))) {
+      return toast('La pause du midi doit tenir entre le début et la fin de la journée', 'err');
+    }
     try {
       if (entry) await api(`entries/${entry.id}`, { method: 'PUT', body });
       else await api('entries', { method: 'POST', body });
       closeModal();
       toast(entry ? 'Entrée modifiée' : 'Entrée ajoutée', 'ok');
+      await refresh();
+    } catch (err) { fail(err); }
+  });
+}
+
+function openMarkDay(day) {
+  const kinds = ['conge', 'rtt', 'ecole', 'formation', 'maladie', 'ferie', 'recup'];
+  openModal(`
+    <div class="modal-head"><h2>Marquer la journée</h2><span class="muted small">${esc(cap(fmtDay(parseISO(day))))}</span></div>
+    <form id="markForm">
+      <div class="f-row">
+        <label>Comme…<select name="type">${kinds.map((k) => `<option value="${k}">${TYPES[k].label}</option>`).join('')}</select></label>
+        <label>Durée<select name="portion">${Object.entries(PORTIONS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      </div>
+      <p class="hint" id="markHint"></p>
+      <div class="f-actions">
+        <button type="button" class="btn ghost" data-close>Annuler</button>
+        <button type="submit" class="btn primary">Marquer</button>
+      </div>
+    </form>`);
+  const f = $('#markForm');
+  const upd = () => {
+    const m = entryMinutes({ type: f.type.value, portion: f.portion.value, start: null });
+    $('#markHint').textContent = f.type.value === 'recup' ? "Une récup compte 0 h : elle consomme ton solde d'heures." : `Comptera ${fmtH(m)}${f.type.value === 'ecole' ? ' (l\'école ne génère pas d\'heures supp)' : ''}.`;
+  };
+  f.addEventListener('input', upd);
+  upd();
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('entries', { method: 'POST', body: { date: day, type: f.type.value, portion: f.portion.value, start: null, end: null, pause_min: 0, note: '' } });
+      closeModal();
+      toast('Journée marquée', 'ok');
       await refresh();
     } catch (err) { fail(err); }
   });
@@ -1133,10 +1275,15 @@ function openExport() {
 
 async function applyTemplate(day) {
   if (byDate(S.week, day).length) return toast('Cette journée contient déjà des entrées', 'err');
+  const sch = S.settings.schedule;
+  if (!sch.length) return toast('Renseigne ta journée type dans les paramètres', 'err');
+  const lunch = lunchDefault();
   try {
-    for (const [start, end] of S.settings.schedule) {
-      await api('entries', { method: 'POST', body: { date: day, start, end, type: 'travail', pause_min: 0, note: '' } });
-    }
+    await api('entries', { method: 'POST', body: {
+      date: day, type: 'travail', start: sch[0][0], end: sch[sch.length - 1][1],
+      lunch_start: lunch ? lunch[0] : null, lunch_end: lunch ? lunch[1] : null,
+      breaks_min: S.settings.short_breaks_min, note: '',
+    } });
     toast('Journée type ajoutée', 'ok');
     await refresh();
   } catch (e) { fail(e); }
@@ -1203,14 +1350,22 @@ function openReport() {
 }
 
 /* ================================================================ Paramètres */
+function renderTplList() {
+  const list = S.settings.task_templates || [];
+  $('#tplList').innerHTML = list.length
+    ? list.map((x) => `<div class="tpl-row"><span><b>${esc(x.name)}</b><span class="muted small"> · ${plural((x.checklist || []).length, 'étape')}</span></span><button type="button" class="btn ghost small" data-tpl-del="${esc(x.id)}">Supprimer</button></div>`).join('')
+    : '<p class="muted small">Aucun modèle pour l\'instant. Dans le formulaire d\'une tâche, le bouton « Enregistrer comme modèle » en crée un.</p>';
+}
+
 function renderSettings() {
   const f = $('#settingsForm');
   const s = S.settings;
   f.weekly_target.value = s.weekly_target;
   f.daily_target.value = s.daily_target;
-  f.rdv_path.value = s.rdv_path || '';
-  f.rdv_sheet.value = s.rdv_sheet || '';
+  f.short_breaks_min.value = s.short_breaks_min;
+  renderModPick();
   f.colleagues.value = (s.colleagues || []).join('\n');
+  renderTplList();
   const [m = ['', ''], a = ['', '']] = s.schedule;
   [f.m_start.value, f.m_end.value, f.a_start.value, f.a_end.value] = [m[0], m[1], a[0], a[1]];
   $('#dayPick').innerHTML = DAY_LETTER.map((l, i) =>
@@ -1297,18 +1452,69 @@ async function checkUpdate({ silent = false } = {}) {
 }
 
 /* ================================================================ Rendu global */
+const MODS = [['heures', 'Heures', 'Suivi du temps, pauses, absences, rapport'], ['taches', 'Tâches', 'Kanban, calendrier, récurrence, modèles'], ['projets', 'Projets', 'Fiches projet, journal, compteurs'], ['avancement', 'Avancement', 'Lecture d\'un fichier Excel d\'un projet (graphiques, RDV)']];
+const modOn = (k) => (S.settings?.modules || {})[k] !== false;
+const NAV_OPEN_KEY = 'bureau-nav-open';
+const navOpen = () => { try { return localStorage.getItem(NAV_OPEN_KEY) !== '0'; } catch (e) { return true; } };
+function renderModPick() {
+  $('#modPick').innerHTML = MODS.map(([k, l, d]) => `<label class="check-row"><input type="checkbox" value="${k}"${modOn(k) ? ' checked' : ''}><span><b>${l}</b><span class="muted small"> · ${d}</span></span></label>`).join('');
+}
+const readMods = (sel) => Object.fromEntries($$(`${sel} input`).map((i) => [i.value, i.checked]));
+
+function renderNav() {
+  const nav = $('#nav');
+  if (!nav || !S.settings) return;
+  const hash = location.hash || '#/accueil';
+  const link = (href, icon, label, extra = '', cls = '') => `<a class="nav-link${cls}${hash === href ? ' active' : ''}" href="${href}">${ic(icon)}<span>${label}</span>${extra}</a>`;
+  let h = link('#/accueil', 'home', 'Accueil');
+  if (modOn('heures')) h += link('#/heures', 'clock', 'Heures');
+  if (modOn('taches')) h += link('#/taches', 'kanban', 'Tâches', '<span class="tag" id="navTaskCount" hidden></span>');
+  if (modOn('projets')) {
+    const open = navOpen();
+    const list = S.projects.filter((p) => p.status !== 'done');
+    const inProj = hash.startsWith('#/projets');
+    h += `<div class="nav-group"><a class="nav-link${hash === '#/projets' ? ' active' : ''}" href="#/projets">${ic('folder')}<span>Projets</span>${list.length ? `<button type="button" class="nav-caret${open ? ' open' : ''}" data-nav-toggle aria-label="Déplier les projets">${ic('right')}</button>` : ''}</a>`;
+    if (open || (inProj && false)) {
+      h += list.map((p) => {
+        const sub = p.avancement && modOn('avancement');
+        const own = hash === `#/projets/${p.id}`;
+        return `<a class="nav-link sub${own ? ' active' : ''}" href="#/projets/${p.id}"><i class="pdot" style="--c:${p.color}"></i><span>${esc(p.name)}</span></a>`
+          + (sub ? `<a class="nav-link sub2${hash === `#/projets/${p.id}/avancement` ? ' active' : ''}" href="#/projets/${p.id}/avancement">${ic('chart')}<span>Avancement</span></a>` : '');
+      }).join('');
+    }
+    h += '</div>';
+  }
+  nav.innerHTML = h;
+  renderNavBadge();
+}
+
 function renderNavBadge() {
-  const n = S.tasks.filter((t) => isLate(t) || isDueToday(t)).length;
   const b = $('#navTaskCount');
+  if (!b) return;
+  const n = S.tasks.filter((t) => isLate(t) || isDueToday(t)).length;
   b.hidden = !n;
   b.textContent = n;
   b.classList.toggle('hot', S.tasks.some(isLate));
 }
 
+function applyModules() {
+  const m = modOn;
+  const hide = (sel, off) => $$(sel).forEach((e) => { e.hidden = off; });
+  hide('[data-report]', !m('heures'));
+  hide('#homeWeek', !m('heures'));
+  hide('[data-timer]', !m('heures'));
+  hide('#miniTimer', !m('heures') || !S.timer.running);
+  hide('[data-new-task]', !m('taches'));
+  hide('#homeToday, #homeFollow', !m('taches'));
+  hide('#homeProjects', !m('projets'));
+  hide('#homeRdv', !(m('avancement') && m('projets')));
+}
+
 function render() {
   if (!S.settings) return;
   renderTimers();
-  renderNavBadge();
+  renderNav();
+  applyModules();
   if (S.page === 'accueil') renderHome();
   if (S.page === 'heures') renderHours();
   if (S.page === 'taches') renderTasks();
@@ -1343,11 +1549,13 @@ function avWidgets(section, defs) {
 }
 
 async function loadAv({ force = false } = {}) {
+  if (S.avFor !== S.avProject) { S.av = null; S.avError = ''; force = true; }
   if (S.avLoading || (!force && S.av && Date.now() - S.avAt < 60000)) { if (S.page === 'avancement') renderAv(); return; }
   S.avLoading = true;
   if (S.page === 'avancement') renderAv();
   try {
-    S.av = await api('avancement');
+    S.avFor = S.avProject;
+    S.av = await api('avancement' + (S.avProject ? `?project=${S.avProject}` : ''));
     S.avError = '';
     S.avColors = {};
   } catch (e) {
@@ -1570,7 +1778,7 @@ function renderAv() {
   if (!S.av) { body.innerHTML = '<div class="card"><div class="empty-mini">Lecture du fichier…</div></div>'; return; }
   const a = S.av;
   if (!a.configured) {
-    body.innerHTML = `<div class="card"><div class="empty-mini">Relie ton fichier Avancement pour voir ici toutes ses données. <a class="link" href="#/parametres">Ouvrir les paramètres</a></div></div>`;
+    body.innerHTML = `<div class="card"><div class="empty-mini">Ce projet n'a pas de fichier Excel relié. Ouvre le projet puis « Modifier » → « Lien avec ton fichier Excel ». <a class="link" href="#/projets">Ouvrir les projets</a></div></div>`;
     return;
   }
   $('#avSub').textContent = `${a.file} · feuille « ${a.sheet} » · lu à ${a.read_at.slice(11, 16)}`;
@@ -1665,17 +1873,70 @@ function openModal(html) {
 }
 function closeModal() { $('#modal').hidden = true; $('#modalBox').innerHTML = ''; }
 
+/* ================================================================ Assistant de premier lancement */
+const PROFILES = {
+  all: ['Tout', { heures: 1, taches: 1, projets: 1, avancement: 1 }],
+  ht: ['Heures + tâches', { heures: 1, taches: 1, projets: 0, avancement: 0 }],
+  tp: ['Tâches + projets', { heures: 0, taches: 1, projets: 1, avancement: 1 }],
+  t: ['Tâches seules', { heures: 0, taches: 1, projets: 0, avancement: 0 }],
+};
+function openSetup() {
+  openModal(`
+    <div class="modal-head"><h2>Bienvenue dans Bureau</h2></div>
+    <form id="setupForm">
+      <p class="hint">Choisis ce qui t'est utile : le menu et l'accueil s'adaptent. Tu pourras tout changer plus tard dans Paramètres → Modules.</p>
+      <div class="profile-pick">${Object.entries(PROFILES).map(([k, [l]]) => `<button type="button" class="btn ghost" data-profile="${k}">${l}</button>`).join('')}</div>
+      <div id="setupMods" class="mod-pick"></div>
+      <div class="f-actions split"><div></div><div class="f-actions-r">
+        <button type="button" class="btn ghost" id="setupLater">Plus tard</button>
+        <button type="submit" class="btn primary">Commencer</button></div></div>
+    </form>`);
+  const box = $('#setupMods');
+  box.innerHTML = MODS.map(([k, l, d]) => `<label class="check-row"><input type="checkbox" value="${k}" checked><span><b>${l}</b><span class="muted small"> · ${d}</span></span></label>`).join('');
+  $$('[data-profile]').forEach((b) => b.addEventListener('click', () => {
+    const prof = PROFILES[b.dataset.profile][1];
+    $$('#setupMods input').forEach((i) => { i.checked = !!prof[i.value]; });
+  }));
+  const save = async (modules) => {
+    try {
+      S.settings = await api('settings', { method: 'PUT', body: { modules, setup_done: true } });
+      closeModal(); renderNav(); render(); route();
+    } catch (e) { fail(e); }
+  };
+  $('#setupLater').addEventListener('click', () => save(Object.fromEntries(MODS.map(([k]) => [k, modOn(k)]))));
+  $('#setupForm').addEventListener('submit', (ev) => { ev.preventDefault(); save(readMods('#setupMods')); });
+}
+
 /* ================================================================ Navigation */
 async function route() {
-  const [page, sub] = location.hash.replace('#/', '').split('/');
+  let [page, sub, sub2] = location.hash.replace('#/', '').split('/');
+  if (page === 'avancement') {
+    const p = S.projects.find((x) => x.avancement && x.status !== 'done') || S.projects.find((x) => x.avancement);
+    location.replace(p ? `#/projets/${p.id}/avancement` : '#/projets');
+    return;
+  }
   S.page = $(`#page-${page}`) ? page : 'accueil';
+  if (S.settings && ['heures', 'taches', 'projets'].includes(S.page) && !modOn(S.page)) { location.replace('#/accueil'); return; }
   S.projectId = S.page === 'projets' && sub ? Number(sub) : null;
+  S.avProject = null;
+  if (S.projectId && sub2 === 'avancement') {
+    if (S.settings && !modOn('avancement')) { location.replace(`#/projets/${S.projectId}`); return; }
+    S.page = 'avancement';
+    S.avProject = S.projectId;
+    S.projectId = null;
+  }
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${S.page}`));
-  $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.page === S.page));
   if (S.page === 'parametres' && S.settings) renderSettings();
   if (S.projectId) {
     S.projectLog = [];
     try { S.projectLog = await api(`projects/${S.projectId}/log`); } catch (e) { fail(e); }
+  }
+  if (S.page === 'avancement') {
+    const p = projById(S.avProject);
+    $('#avTitle').textContent = p ? `Avancement · ${p.name}` : 'Avancement';
+    const back = $('#avBack');
+    back.href = `#/projets/${S.avProject}`;
+    back.innerHTML = `${ic('back')}${esc(p ? p.name : 'Projets')}`;
   }
   render();
   if (S.page === 'accueil') loadRdv();
@@ -1704,6 +1965,8 @@ function bind() {
     const timerBtn = tgt.closest('[data-timer-act]');
     if (timerBtn) return timerAct(timerBtn.dataset.timerAct);
     if (tgt.closest('[data-close]') || tgt.id === 'modal') return closeModal();
+    const tg = tgt.closest('[data-nav-toggle]');
+    if (tg) { ev.preventDefault(); try { localStorage.setItem(NAV_OPEN_KEY, navOpen() ? '0' : '1'); } catch (e) { /* ignore */ } return renderNav(); }
     if (tgt.closest('[data-new-task]')) return openTaskForm();
     if (tgt.closest('[data-report]')) return openReport();
     if (tgt.closest('[data-new-project]')) return openProjectForm();
@@ -1776,7 +2039,7 @@ function bind() {
       return;
     }
     const typing = ev.target.closest('input, textarea, select, [contenteditable]');
-    if (!modalOpen && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'n') {
+    if (!modalOpen && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'n' && modOn('taches')) {
       ev.preventDefault();
       openTaskForm();
     }
@@ -1801,6 +2064,7 @@ function bind() {
     switch (btn.dataset.act) {
       case 'add': openEntryForm(null, { date: day }); break;
       case 'template': applyTemplate(day); break;
+      case 'mark': openMarkDay(day); break;
       case 'edit': openEntryForm(entry); break;
       case 'del':
         if (!armed(btn, 'Supprimer ?')) return;
@@ -1826,13 +2090,22 @@ function bind() {
     const work_days = $$('#dayPick input:checked').map((i) => Number(i.value));
     try {
       S.settings = await api('settings', { method: 'PUT', body: {
-        weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), schedule, work_days,
-        rdv_path: f.rdv_path.value, rdv_sheet: f.rdv_sheet.value,
+        weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), short_breaks_min: Number(f.short_breaks_min.value || 0), schedule, work_days,
+        modules: readMods('#modPick'),
         colleagues: f.colleagues.value.split('\n'),
       } });
       toast('Paramètres enregistrés', 'ok');
-      S.rdv = null; S.rdvError = ''; loadRdv({ force: true });
+      renderNav(); render(); route();
     } catch (e) { fail(e); }
+  });
+  $('#redoSetup').addEventListener('click', () => openSetup());
+  $('#tplList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-tpl-del]');
+    if (!b || !armed(b, 'Confirmer ?')) return;
+    try {
+      S.settings = await api('settings', { method: 'PUT', body: { task_templates: S.settings.task_templates.filter((x) => x.id !== b.dataset.tplDel) } });
+      renderTplList();
+    } catch (err) { fail(err); }
   });
   $('#updateFile').addEventListener('change', (e) => {
     const file = e.target.files[0];
@@ -1893,6 +2166,7 @@ function tick() {
     await refresh();
   } catch (e) { fail(e); }
   await route();
+  if (S.settings && !S.settings.setup_done) openSetup();
   setInterval(tick, 1000);
   // Vérification discrète des mises à jour, une fois par jour
   let last = null;

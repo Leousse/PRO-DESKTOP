@@ -11,13 +11,7 @@
 <body>
   <aside class="sidebar">
     <div class="brand"><span class="logo">B</span><span>Bureau</span></div>
-    <nav id="nav">
-      <a class="nav-link" href="#/accueil" data-page="accueil" data-icon="home">Accueil</a>
-      <a class="nav-link" href="#/heures" data-page="heures" data-icon="clock">Heures</a>
-      <a class="nav-link" href="#/taches" data-page="taches" data-icon="kanban">Tâches <span class="tag" id="navTaskCount" hidden></span></a>
-      <a class="nav-link" href="#/projets" data-page="projets" data-icon="folder">Projets</a>
-      <a class="nav-link" href="#/avancement" data-page="avancement" data-icon="chart">Avancement</a>
-    </nav>
+    <nav id="nav"></nav>
 
     <div class="sidebar-foot">
       <a class="mini-timer" id="miniTimer" href="#/heures" hidden></a>
@@ -129,7 +123,7 @@
         <!-- ================================================= AVANCEMENT -->
     <section class="page" id="page-avancement">
       <header class="page-head">
-        <div><h1>Avancement</h1><p class="sub" id="avSub">Tout le contenu de ton fichier Avancement, en tableaux et en graphiques.</p></div>
+        <div><a class="back" id="avBack" href="#/projets"></a><h1 id="avTitle">Avancement</h1><p class="sub" id="avSub">Tout le contenu de ton fichier Avancement, en tableaux et en graphiques.</p></div>
         <div class="actions">
           <button type="button" class="btn ghost" id="avOptions"><i data-icon="sliders"></i>Personnaliser</button>
           <button type="button" class="btn ghost" id="avRefresh"><i data-icon="sync"></i>Relire le fichier</button>
@@ -148,22 +142,26 @@
           <label>Objectif journalier (h)<input type="number" name="daily_target" step="0.25" min="1" max="24" required></label>
         </div>
         <h4>Journée type</h4>
-        <p class="hint">Utilisée par le bouton « Journée type » pour remplir une journée en un clic.</p>
+        <p class="hint">Utilisée par le bouton « Journée type » pour remplir une journée en un clic : début du matin, fin de l'après-midi, et le midi est l'écart entre les deux plages. Les pauses courtes (2 × 5 min, soit 10) s'ajoutent toutes seules.</p>
+        <div class="f-row one"><label>Pauses courtes par journée complète (min)<input type="number" name="short_breaks_min" min="0" max="120" step="5"></label></div>
         <div class="f-row">
           <label>Matin, début<input type="time" name="m_start"></label>
           <label>Matin, fin<input type="time" name="m_end"></label>
           <label>Après-midi, début<input type="time" name="a_start"></label>
           <label>Après-midi, fin<input type="time" name="a_end"></label>
         </div>
+        <h4>Modèles de tâches</h4>
+        <p class="hint">Des tâches toutes prêtes (avec leur checklist) à choisir dans « Nouvelle tâche ».</p>
+        <div id="tplList" class="tpl-list"></div>
         <h4>Équipe</h4>
         <p class="hint">Les collègues à qui tu peux assigner des tâches (un nom par ligne). Ils sont aussi ajoutés automatiquement quand tu tapes un nouveau nom dans une tâche. Ça reste un simple repère sur ton tableau : rien n'est envoyé à personne.</p>
         <div class="f-row one"><label>Collègues<textarea name="colleagues" rows="4" placeholder="Prénom Nom&#10;Prénom Nom"></textarea></label></div>
         <h4>Jours travaillés</h4>
         <div class="day-pick" id="dayPick"></div>
-        <h4>Interventions du jour (fichier Avancement)</h4>
-        <p class="hint">Affiche sur l'accueil les RDV du jour et du prochain jour travaillé, lus dans le tableau CALENDRIER de ton fichier (le fichier n'est jamais modifié). Laisse vide pour désactiver.</p>
-        <div class="f-row one"><label>Chemin du fichier<input name="rdv_path" placeholder="\\serveur\partage\Informatique\Avancement.xlsm"></label></div>
-        <div class="f-row one"><label>Nom de la feuille qui contient le tableau CALENDRIER<input name="rdv_sheet" placeholder="Avancement"></label></div>
+        <h4>Modules</h4>
+        <p class="hint">Choisis ce que tu veux voir dans le menu et sur l'accueil. Tes données ne sont jamais supprimées quand tu masques un module.</p>
+        <div id="modPick" class="mod-pick"></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="redoSetup">Relancer l'assistant de démarrage</button></div>
         <div class="f-actions"><button class="btn primary" type="submit">Enregistrer</button></div>
       </form>
 

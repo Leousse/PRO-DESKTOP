@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -76,6 +76,10 @@ DEFAULT_SETTINGS = {
     "schedule": json.dumps([["09:00", "12:30"], ["14:00", "17:30"]]),
     "work_days": json.dumps([1, 2, 3, 4, 5]),  # 1 = lundi ... 7 = dimanche
     "colleagues": "[]",
+    "task_templates": "[]",
+    "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement")}),
+    "setup_done": "0",
+    "short_breaks_min": "10",  # 2 x 5 min de pauses courtes, ajoutees automatiquement
 }
 
 SCHEMA = """
@@ -86,7 +90,11 @@ CREATE TABLE IF NOT EXISTS entries(
     end_time    TEXT,
     pause_min   INTEGER NOT NULL DEFAULT 0,
     type        TEXT    NOT NULL DEFAULT 'travail',
-    note        TEXT    NOT NULL DEFAULT ''
+    note        TEXT    NOT NULL DEFAULT '',
+    lunch_start TEXT,
+    lunch_end   TEXT,
+    breaks_min  INTEGER NOT NULL DEFAULT 0,
+    portion     TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
@@ -124,6 +132,7 @@ CREATE TABLE IF NOT EXISTS tasks(
     checklist   TEXT NOT NULL DEFAULT '[]',
     waiting_for TEXT NOT NULL DEFAULT '',
     assignee    TEXT NOT NULL DEFAULT '',
+    repeat      TEXT NOT NULL DEFAULT '',
     with_people TEXT NOT NULL DEFAULT '[]',
     due_time    TEXT,
     follow_up   TEXT,
@@ -138,14 +147,20 @@ TYPES = {
     "travail": "Travail",
     "teletravail": "Télétravail",
     "ecole": "École",
-    "conge": "Congé",
+    "conge": "CP",
     "ferie": "Férié",
     "recup": "Récup",
+    "rtt": "RTT",
+    "formation": "Formation",
+    "maladie": "Maladie",
+    "deplacement": "Déplacement",
 }
 # Types qui, sans horaires, comptent comme une journee complete (objectif journalier)
-CREDITED = {"ecole", "conge", "ferie"}
+CREDITED = {"ecole", "conge", "ferie", "rtt", "formation", "maladie"}
 TASK_STATUSES = ("todo", "doing", "waiting", "done")
+MODULES = ("heures", "taches", "projets", "avancement")
 PRIORITIES = ("low", "normal", "high", "urgent")
+REPEATS = ("", "weekdays", "weekly", "biweekly", "monthly")
 PROJECT_STATUSES = ("active", "paused", "done")
 COUNTER_KEYS = ("total", "sans_rdv", "rdv", "migres")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -185,14 +200,24 @@ def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tx() as con:
         con.executescript(SCHEMA)
+        have_e = [r[1] for r in con.execute("PRAGMA table_info(entries)")]
+        for col, ddl in (("lunch_start", "TEXT"), ("lunch_end", "TEXT"),           # v0.8 : pause midi par horaires
+                         ("breaks_min", "INTEGER NOT NULL DEFAULT 0"),             # v0.8 : pauses courtes
+                         ("portion", "TEXT NOT NULL DEFAULT ''")):                 # v0.8 : demi-journee ('am'/'pm')
+            if col not in have_e:
+                con.execute(f"ALTER TABLE entries ADD COLUMN {col} {ddl}")
         have = [r[1] for r in con.execute("PRAGMA table_info(tasks)")]
         for col, ddl in (("assignee", "TEXT NOT NULL DEFAULT ''"),          # v0.6 : assignee
                          ("with_people", "TEXT NOT NULL DEFAULT '[]'"),      # v0.7 : « avec »
-                         ("due_time", "TEXT")):                              # v0.7 : heure facultative
+                         ("due_time", "TEXT"),                               # v0.7 : heure facultative
+                         ("repeat", "TEXT NOT NULL DEFAULT ''")):            # v0.8 : recurrence
             if col not in have:
                 con.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+        first_start = con.execute("SELECT 1 FROM settings WHERE key = 'setup_done'").fetchone() is None
         for k, v in DEFAULT_SETTINGS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v))
+        if first_start and any(con.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in ("entries", "tasks", "projects")):
+            con.execute("UPDATE settings SET value = '1' WHERE key = 'setup_done'")  # base existante : pas d'assistant
 
 
 def get_setting(con, key):
@@ -220,6 +245,10 @@ def public_settings(con):
         "rdv_path": get_setting(con, "rdv_path") or "",
         "rdv_sheet": get_setting(con, "rdv_sheet") or "",
         "colleagues": json.loads(get_setting(con, "colleagues") or "[]"),
+        "task_templates": json.loads(get_setting(con, "task_templates") or "[]"),
+        "modules": {**{k: True for k in MODULES}, **json.loads(get_setting(con, "modules") or "{}")},
+        "setup_done": get_setting(con, "setup_done") == "1",
+        "short_breaks_min": int(float(get_setting(con, "short_breaks_min") or 10)),
     }
 
 
@@ -293,7 +322,9 @@ def range_params(frm, to):
 # --------------------------------------------------------------------------- heures
 def row_to_entry(r):
     return {"id": r["id"], "date": r["date"], "start": r["start_time"], "end": r["end_time"],
-            "pause_min": r["pause_min"], "type": r["type"], "note": r["note"]}
+            "pause_min": r["pause_min"], "type": r["type"], "note": r["note"],
+            "lunch_start": r["lunch_start"], "lunch_end": r["lunch_end"],
+            "breaks_min": r["breaks_min"], "portion": r["portion"]}
 
 
 def to_min(t):
@@ -302,8 +333,13 @@ def to_min(t):
 
 
 def entry_minutes(e, daily_target):
+    full = daily_target * 60
+    if e.get("portion") in ("am", "pm"):
+        full /= 2  # demi-journee
+    if e["type"] == "ecole":
+        return round(full)  # l'ecole compte toujours l'objectif : jamais d'heures supp
     if not e["start"]:
-        return daily_target * 60 if e["type"] in CREDITED else 0
+        return round(full) if e["type"] in CREDITED else 0
     if not e["end"]:
         return 0
     d = to_min(e["end"]) - to_min(e["start"])
@@ -332,7 +368,33 @@ def clean_entry(d):
         raise ApiError(400, "Pause invalide")
     if not 0 <= pause <= 1440:
         raise ApiError(400, "Pause hors limites")
-    return day, start, end, pause, typ, text(d.get("note"), 2000)
+    lunch_start = d.get("lunch_start") or None
+    lunch_end = d.get("lunch_end") or None
+    try:
+        breaks = int(d.get("breaks_min") or 0)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Pauses courtes invalides")
+    if not 0 <= breaks <= 600:
+        raise ApiError(400, "Pauses courtes hors limites")
+    if "lunch_start" in d or "breaks_min" in d:  # nouveau format : pause = midi + pauses courtes
+        for t in (lunch_start, lunch_end):
+            if t is not None and not TIME_RE.match(str(t)):
+                raise ApiError(400, "Heure de pause invalide (format HH:MM)")
+        if bool(lunch_start) != bool(lunch_end):
+            raise ApiError(400, "Indique le début et la fin de la pause du midi")
+        lunch = 0
+        if lunch_start:
+            lunch = to_min(lunch_end) - to_min(lunch_start)
+            if lunch <= 0:
+                raise ApiError(400, "La fin de la pause du midi doit suivre son début")
+        pause = min(1440, lunch + breaks)
+    else:
+        lunch_start = lunch_end = None
+        breaks = 0
+    portion = d.get("portion") or ""
+    if portion not in ("", "am", "pm"):
+        raise ApiError(400, "Portion de journée inconnue")
+    return day, start, end, pause, typ, text(d.get("note"), 2000), lunch_start, lunch_end, breaks, portion
 
 
 def clean_settings(body):
@@ -360,6 +422,35 @@ def clean_settings(body):
     for key in ("rdv_path", "rdv_sheet"):
         if key in body:
             out[key] = text(body[key], 500).strip('"')
+    if "task_templates" in body:
+        tpls = body["task_templates"]
+        if not isinstance(tpls, list) or len(tpls) > 50:
+            raise ApiError(400, "50 modèles maximum")
+        clean = []
+        for i, tp in enumerate(tpls):
+            if not isinstance(tp, dict) or not text(tp.get("name"), 80).strip():
+                raise ApiError(400, "Modèle invalide")
+            prio = tp.get("priority", "normal")
+            clean.append({
+                "id": text(tp.get("id"), 40) or f"tpl-{i}",
+                "name": text(tp.get("name"), 80).strip(),
+                "title": text(tp.get("title"), 300),
+                "description": text(tp.get("description"), 10000),
+                "priority": prio if prio in PRIORITIES else "normal",
+                "tags": [text(x, 40) for x in (tp.get("tags") or [])[:12] if text(x, 40)],
+                "checklist": [text(x, 300) for x in (tp.get("checklist") or [])[:100] if text(x, 300)],
+            })
+        out["task_templates"] = json.dumps(clean, ensure_ascii=False)
+    if "modules" in body:
+        mods = body["modules"] if isinstance(body["modules"], dict) else {}
+        out["modules"] = json.dumps({k: bool(mods.get(k, True)) for k in MODULES})
+    if "setup_done" in body:
+        out["setup_done"] = "1" if body["setup_done"] else "0"
+    if "short_breaks_min" in body:
+        v = int(float(body["short_breaks_min"]))
+        if not 0 <= v <= 120:
+            raise ApiError(400, "Pauses courtes entre 0 et 120 min")
+        out["short_breaks_min"] = v
     if "colleagues" in body:
         names = []
         for n in body["colleagues"] if isinstance(body["colleagues"], list) else []:
@@ -384,7 +475,7 @@ def row_to_task(r):
         "status": r["status"], "priority": r["priority"], "due_date": r["due_date"],
         "project_id": r["project_id"], "tags": json.loads(r["tags"]),
         "checklist": json.loads(r["checklist"]), "waiting_for": r["waiting_for"],
-        "assignee": r["assignee"], "with_people": json.loads(r["with_people"]), "due_time": r["due_time"],
+        "assignee": r["assignee"], "repeat": r["repeat"], "with_people": json.loads(r["with_people"]), "due_time": r["due_time"],
         "follow_up": r["follow_up"], "position": r["position"],
         "created_at": r["created_at"], "done_at": r["done_at"],
     }
@@ -425,6 +516,9 @@ def clean_task(con, d):
     except (TypeError, ValueError):
         raise ApiError(400, "Position invalide")
     assignee = text(d.get("assignee"), 80).strip()
+    repeat = d.get("repeat") or ""
+    if repeat not in REPEATS:
+        raise ApiError(400, "Récurrence inconnue")
     people = d.get("with_people") or []
     if not isinstance(people, list) or len(people) > 20:
         raise ApiError(400, "Liste « avec » invalide")
@@ -448,6 +542,7 @@ def clean_task(con, d):
         "checklist": json.dumps(checklist, ensure_ascii=False),
         "waiting_for": text(d.get("waiting_for"), 200),
         "assignee": assignee,
+        "repeat": repeat,
         "with_people": json.dumps(with_people, ensure_ascii=False),
         "follow_up": opt_date(d.get("follow_up"), "Date de relance"),
         "position": position,
@@ -455,7 +550,51 @@ def clean_task(con, d):
 
 
 TASK_COLS = ("title", "description", "status", "priority", "due_date", "project_id",
-             "tags", "checklist", "waiting_for", "assignee", "with_people", "due_time", "follow_up", "position")
+             "tags", "checklist", "waiting_for", "assignee", "repeat", "with_people", "due_time", "follow_up", "position")
+
+
+def next_due(base, repeat, work_days):
+    """Prochaine echeance (>= aujourd'hui) d'une tache recurrente a partir de `base` (date ISO)."""
+    d = date.fromisoformat(base)
+    today = date.today()
+
+    def step(x):
+        if repeat == "weekdays":
+            x += timedelta(days=1)
+            for _ in range(7):
+                if x.isoweekday() in work_days:
+                    break
+                x += timedelta(days=1)
+            return x
+        if repeat == "weekly":
+            return x + timedelta(days=7)
+        if repeat == "biweekly":
+            return x + timedelta(days=14)
+        y, m = (x.year + 1, 1) if x.month == 12 else (x.year, x.month + 1)  # monthly
+        last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)).day
+        return date(y, m, min(x.day, last))
+
+    d = step(d)
+    for _ in range(500):
+        if d >= today:
+            break
+        d = step(d)
+    return d.isoformat()
+
+
+def make_next_occurrence(con, t):
+    """Cree la prochaine occurrence (a faire) d'une tache recurrente qu'on vient de terminer."""
+    wd = json.loads(get_setting(con, "work_days") or "[1,2,3,4,5]")
+    base = t["due_date"] or date.today().isoformat()
+    mx = con.execute("SELECT MAX(position) FROM tasks WHERE status = 'todo'").fetchone()[0]
+    checklist = [{"text": c["text"], "done": False} for c in json.loads(t["checklist"])]
+    con.execute(
+        "INSERT INTO tasks(title, description, status, priority, due_date, due_time, project_id, tags, checklist, "
+        "waiting_for, assignee, with_people, repeat, follow_up, position, created_at) "
+        "VALUES(?, ?, 'todo', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?, ?)",
+        (t["title"], t["description"], t["priority"], next_due(base, t["repeat"], wd), t["due_time"], t["project_id"],
+         t["tags"], json.dumps(checklist, ensure_ascii=False), t["assignee"], t["with_people"], t["repeat"],
+         (mx or 0) + 1, now_iso()))
 
 
 def get_task(con, tid):
@@ -479,8 +618,40 @@ def project_stats(con):
     return stats
 
 
-def row_to_project(r, stats=None):
+def project_avancement_source(excel, glob=("", "")):
+    """(chemin, feuille) du suivi d'avancement d'un projet, ou None s'il n'a pas de fichier relie."""
+    path = (excel or {}).get("path") or ""
+    if not path:
+        return None
+    gp, gs = glob
+    sheet = excel.get("rdv_sheet") or (gs if gp and gp.lower() == path.lower() else "") or excel.get("sheet") or ""
+    return (path, sheet) if sheet else None
+
+
+def global_rdv(con):
+    return (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "")
+
+
+def avancement_source(con, pid=None):
+    """Fichier a lire pour un projet donne ; sans projet : celui de l'accueil (projet relie, sinon ancien reglage)."""
+    glob = global_rdv(con)
+    if pid is not None:
+        r = con.execute("SELECT excel FROM projects WHERE id = ?", (pid,)).fetchone()
+        return project_avancement_source(json.loads(r["excel"]), glob) if r else None
+    rows = con.execute("SELECT excel FROM projects ORDER BY status = 'done', id").fetchall()
+    srcs = [project_avancement_source(json.loads(r["excel"]), glob) for r in rows]
+    srcs = [s for s in srcs if s]
+    for s in srcs:  # d'abord le projet deja relie au fichier du calendrier de l'ancien reglage
+        if glob[0] and s[0].lower() == glob[0].lower():
+            return s
+    if glob[0] and glob[1]:
+        return glob
+    return srcs[0] if srcs else None
+
+
+def row_to_project(r, stats=None, glob=("", "")):
     return {
+        "avancement": project_avancement_source(json.loads(r["excel"]), glob) is not None,
         "id": r["id"], "name": r["name"], "description": r["description"],
         "color": r["color"], "status": r["status"],
         "start_date": r["start_date"], "end_date": r["end_date"],
@@ -494,7 +665,7 @@ def get_project(con, pid):
     r = con.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
     if not r:
         raise ApiError(404, "Projet introuvable")
-    return row_to_project(r, project_stats(con))
+    return row_to_project(r, project_stats(con), global_rdv(con))
 
 
 def clean_project(d):
@@ -531,7 +702,7 @@ def clean_project(d):
         if ref:
             cells[k] = ref
     excel = {"path": text(ex.get("path"), 500).strip('"'), "sheet": text(ex.get("sheet"), 100),
-             "cells": cells}
+             "rdv_sheet": text(ex.get("rdv_sheet"), 100), "cells": cells}
     return {
         "name": name, "description": text(d.get("description"), 5000), "color": color,
         "status": status,
@@ -1304,8 +1475,9 @@ class Handler(BaseHTTPRequestHandler):
                 vals = clean_entry(body)
                 with tx() as con:
                     cur = con.execute(
-                        "INSERT INTO entries(date, start_time, end_time, pause_min, type, note) "
-                        "VALUES(?, ?, ?, ?, ?, ?)", vals)
+                        "INSERT INTO entries(date, start_time, end_time, pause_min, type, note, "
+                        "lunch_start, lunch_end, breaks_min, portion) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", vals)
                     res = row_to_entry(con.execute(
                         "SELECT * FROM entries WHERE id = ?", (cur.lastrowid,)).fetchone())
                 return self._json(201, res)
@@ -1315,7 +1487,8 @@ class Handler(BaseHTTPRequestHandler):
                 with tx() as con:
                     cur = con.execute(
                         "UPDATE entries SET date=?, start_time=?, end_time=?, pause_min=?, "
-                        "type=?, note=? WHERE id=?", (*vals, to_id(eid)))
+                        "type=?, note=?, lunch_start=?, lunch_end=?, breaks_min=?, portion=? WHERE id=?",
+                        (*vals, to_id(eid)))
                     if cur.rowcount == 0:
                         raise ApiError(404, "Entrée introuvable")
                     res = row_to_entry(con.execute(
@@ -1379,10 +1552,15 @@ class Handler(BaseHTTPRequestHandler):
                         done_at = old["done_at"] if old["status"] == "done" else now_iso()
                     else:
                         done_at = None
+                    spawn = old["status"] != "done" and t["status"] == "done" and t["repeat"]
+                    if spawn:
+                        make_next_occurrence(con, t)
+                        t["repeat"] = ""  # l'historique ne se repete plus : la suivante porte la recurrence
                     con.execute(
                         f"UPDATE tasks SET {', '.join(c + ' = ?' for c in TASK_COLS)}, done_at = ? "
                         f"WHERE id = ?", (*[t[c] for c in TASK_COLS], done_at, old["id"]))
                     res = get_task(con, old["id"])
+                    res["spawned"] = bool(spawn)
                 return self._json(200, res)
 
             case ("DELETE", ["tasks", tid]):
@@ -1395,7 +1573,7 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["projects"]):
                 with tx() as con:
                     stats = project_stats(con)
-                    res = [row_to_project(r, stats) for r in con.execute(
+                    res = [row_to_project(r, stats, global_rdv(con)) for r in con.execute(
                         "SELECT * FROM projects ORDER BY status = 'done', name COLLATE NOCASE")]
                 return self._json(200, res)
 
@@ -1484,14 +1662,15 @@ class Handler(BaseHTTPRequestHandler):
 
             case ("GET", ["rdv"]):
                 with tx() as con:
-                    cfg = (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "",
-                           json.loads(get_setting(con, "work_days")))
-                return self._json(200, rdv_overview(*cfg))
+                    src = avancement_source(con) or ("", "")
+                    wd = json.loads(get_setting(con, "work_days"))
+                return self._json(200, rdv_overview(*src, wd))
 
             case ("GET", ["avancement"]):
+                pid = to_id(arg("project")) if arg("project") else None
                 with tx() as con:
-                    cfg = (get_setting(con, "rdv_path") or "", get_setting(con, "rdv_sheet") or "")
-                if not cfg[0] or not cfg[1]:
+                    cfg = avancement_source(con, pid)
+                if not cfg:
                     return self._json(200, {"configured": False})
                 return self._json(200, {"configured": True, **read_avancement(*cfg)})
 

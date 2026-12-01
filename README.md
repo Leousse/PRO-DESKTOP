@@ -70,3 +70,12 @@ Le bouton « Personnaliser » active un mode où chaque bloc a une barre (monter
 Chaque tâche a un champ **Assignée à** (vide = c'est pour toi). La liste des collègues se gère dans Paramètres → Équipe, et un nouveau nom tapé dans une tâche y est ajouté tout seul. Les cartes affichent les initiales de la personne, un filtre « Toute l'équipe / Moi / une personne » est dans la barre des tâches, et le rapport de semaine indique l'assigné. C'est un simple repère sur ton tableau : rien n'est envoyé aux collègues.
 
 Une tâche peut aussi se faire **avec** un ou plusieurs collègues, sans la leur assigner : coche les noms dans le bloc « Avec » (ou tape un nouveau nom puis Entrée). Une **heure** facultative peut accompagner l'échéance ; elle s'affiche sur la carte et dans le calendrier, et sert à trier les tâches d'un même jour.
+
+## Nouveautés de la version 0.8.0
+
+- **Heures** : pause du midi choisie par heures de début et de fin (12 h 30 – 14 h), boutons rapides, pauses courtes automatiques (réglage), résumé en direct « Pause totale / Temps compté », « Journée type » en une seule entrée.
+- **École** : compte toujours exactement l'objectif de la journée, sans heures supplémentaires.
+- **Absences** : CP, RTT, Formation, Maladie, Déplacement, et bouton « Marquer la journée comme… » (journée entière, matin ou après-midi).
+- **Modules au choix** (Heures, Tâches, Projets, Avancement) dans Paramètres, avec un assistant au premier lancement. Masquer un module ne supprime aucune donnée.
+- **Menu en arborescence** : Projets ▸ chaque projet ▸ Avancement. L'Avancement se configure par projet (fichier Excel + feuille du calendrier dans « Modifier »).
+- **Tâches récurrentes** (jours ouvrés, semaine, 2 semaines, mois) et **modèles de tâches**.
