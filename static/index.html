@@ -105,6 +105,7 @@
         <label class="search"><i data-icon="search"></i><input type="search" id="taskSearch" placeholder="Rechercher (titre, description, étiquette)…"></label>
         <select id="filterProject" aria-label="Filtrer par projet"></select>
         <select id="filterWho" aria-label="Filtrer par personne"></select>
+        <select id="filterSvc" aria-label="Filtrer par service"></select>
         <select id="filterPrio" aria-label="Filtrer par priorité">
           <option value="">Toutes priorités</option>
           <option value="urgent">Urgente</option>
@@ -166,6 +167,10 @@
         <h4>Équipe</h4>
         <p class="hint">Les collègues à qui tu peux assigner des tâches (un nom par ligne). Ils sont aussi ajoutés automatiquement quand tu tapes un nouveau nom dans une tâche. Ça reste un simple repère sur ton tableau : rien n'est envoyé à personne.</p>
         <div class="f-row one"><label>Collègues<textarea name="colleagues" rows="4" placeholder="Prénom Nom&#10;Prénom Nom"></textarea></label></div>
+        <h4>Services de la DSI</h4>
+        <p class="hint">Crée tes services et place-y les personnes que tu veux (choisies parmi tes collègues ci-dessus, enregistre d'abord les nouveaux noms). Ensuite tu peux dire qu'une tâche ou un projet est « avec » tel service. Le filtre d'un service montre aussi les tâches de ses membres.</p>
+        <div id="svcList" class="svc-list"></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="svcAdd">+ Ajouter un service</button></div>
         <h4>Jours travaillés</h4>
         <div class="day-pick" id="dayPick"></div>
         <h4>Modules</h4>

@@ -102,3 +102,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 ## Version 0.9.3
 
 - **Journal de bord** : bouton crayon sur chaque entrée pour modifier le texte et la date.
+
+## Version 0.10.0 : services de la DSI
+
+- **Paramètres → Services de la DSI** : crée tes services (nom + couleur) et place-y les personnes de ton équipe.
+- **Tâches et projets** : champ « Services concernés » pour dire qu'une tâche ou un projet est « avec » tel ou tel service. Les services apparaissent en pastilles de couleur sur les cartes et la fiche projet.
+- **Filtre par service** sur la page Tâches : montre les tâches taguées avec ce service ainsi que celles de ses membres.

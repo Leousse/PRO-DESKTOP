@@ -165,7 +165,7 @@ const S = {
   page: 'accueil', projectId: null, projectLog: [],
   taskView: 'kanban',
   calMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-  filter: { q: '', project: '', prio: '', who: '' },
+  filter: { q: '', project: '', prio: '', who: '', svc: '' },
   showAllDone: false,
   drag: null,
   update: null,
@@ -343,7 +343,27 @@ const avatar = (n) => `<i class="avatar" style="--h:${nameHue(n)}">${esc(initial
 const whoChip = (t) => [
   t.assignee ? `<span class="meta who" data-tip="Assignée à ${esc(t.assignee)}">${avatar(t.assignee)}${esc(t.assignee.split(/\s+/)[0])}</span>` : '',
   (t.with_people || []).length ? `<span class="meta who" data-tip="Avec : ${esc(t.with_people.join(', '))}"><span class="avs">${t.with_people.slice(0, 3).map(avatar).join('')}</span>avec ${esc(t.with_people.map((n) => n.split(/\s+/)[0]).join(', '))}</span>` : '',
+  svcChips(t.services),
 ].join('');
+const svcList = () => S.settings?.services || [];
+const svcColor = (n) => (svcList().find((s) => s.name.toLowerCase() === n.toLowerCase()) || {}).color || '#8a90a2';
+const svcChips = (names) => (names || []).map((n) => `<span class="svc" style="--c:${svcColor(n)}">${esc(n)}</span>`).join('');
+const svcMembers = (name) => (svcList().find((s) => s.name.toLowerCase() === name.toLowerCase()) || { members: [] }).members;
+function svcPicker(boxSel, selected) {
+  const box = $(boxSel);
+  const draw = () => {
+    const names = [...new Set([...svcList().map((s) => s.name), ...selected])];
+    box.innerHTML = names.map((n) => `<button type="button" class="pick svc-pick${selected.includes(n) ? ' on' : ''}" style="--c:${svcColor(n)}" data-svc="${esc(n)}">${esc(n)}</button>`).join('')
+      || '<span class="muted small">Aucun service : ajoute-les dans Paramètres → Services de la DSI.</span>';
+  };
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-svc]'); if (!b) return;
+    const i = selected.indexOf(b.dataset.svc);
+    if (i >= 0) selected.splice(i, 1); else selected.push(b.dataset.svc);
+    draw();
+  });
+  draw();
+}
 const teamNames = () => [...new Set([...(S.settings?.colleagues || []), ...S.tasks.flatMap((t) => [t.assignee, ...(t.with_people || [])]).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr'));
 const isOpen = (t) => t.status !== 'done';
 const isLate = (t) => isOpen(t) && t.due_date && t.due_date < todayISO();
@@ -353,7 +373,7 @@ const sortByUrgency = (a, b) =>
   (a.due_date || '9999').localeCompare(b.due_date || '9999') || (a.due_time || '99:99').localeCompare(b.due_time || '99:99') || PRIO[a.priority].rank - PRIO[b.priority].rank;
 
 function filteredTasks() {
-  const { q, project, prio, who } = S.filter;
+  const { q, project, prio, who, svc } = S.filter;
   const needle = q.trim().toLowerCase();
   return S.tasks.filter((t) => {
     if (project === 'none' && t.project_id) return false;
@@ -362,6 +382,10 @@ function filteredTasks() {
     const people = [t.assignee, ...(t.with_people || [])].filter(Boolean);
     if (who === '@me' && people.length) return false;
     if (who && who !== '@me' && !people.includes(who)) return false;
+    if (svc) {
+      const mem = svcMembers(svc).map((m) => m.toLowerCase());
+      if (!(t.services || []).includes(svc) && !people.some((p) => mem.includes(p.toLowerCase()))) return false;
+    }
     if (needle) {
       const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.waiting_for} ${t.assignee} ${(t.with_people || []).join(' ')}`.toLowerCase();
       if (!hay.includes(needle)) return false;
@@ -554,6 +578,11 @@ function renderTasks() {
   const who = $('#filterWho');
   who.innerHTML = `<option value="">Toute l'équipe</option><option value="@me">Moi</option>${teamNames().map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}`;
   who.value = S.filter.who;
+  const sv = $('#filterSvc');
+  sv.innerHTML = `<option value="">Tous les services</option>${svcList().map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('')}`;
+  sv.hidden = !svcList().length;
+  sv.value = S.filter.svc;
+  if (sv.value !== S.filter.svc) { S.filter.svc = ''; sv.value = ''; }
   if (who.value !== S.filter.who) { S.filter.who = ''; who.value = ''; }
   $('#viewKanban').classList.toggle('on', S.taskView === 'kanban');
   $('#viewCal').classList.toggle('on', S.taskView === 'calendar');
@@ -568,10 +597,11 @@ function openTaskForm(task = null, defaults = {}) {
     title: '', description: '', status: 'todo', priority: 'normal', due_date: '',
     project_id: S.page === 'projets' ? S.projectId : (S.filter.project && S.filter.project !== 'none' ? Number(S.filter.project) : null),
     tags: [], checklist: [], waiting_for: '', follow_up: '',
-    assignee: '', with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', repeat: '', ...defaults,
+    assignee: '', services: S.filter.svc ? [S.filter.svc] : [], with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', repeat: '', ...defaults,
   };
   const checklist = t.checklist.map((c) => ({ ...c }));
   const withList = [...(t.with_people || [])];
+  const svcSel = [...(t.services || [])];
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label || v}</option>`).join('');
   openModal(`
     <div class="modal-head">
@@ -596,6 +626,7 @@ function openTaskForm(task = null, defaults = {}) {
       </div>
       <div class="with-box"><span class="lbl">Avec (fait ensemble, sans leur assigner)</span><div id="withPick" class="who-pick"></div>
         <input id="withNew" maxlength="80" placeholder="+ Ajouter une personne (Entrée)" autocomplete="off"></div>
+      <div class="with-box"><span class="lbl">Services concernés</span><div id="svcPick" class="who-pick"></div></div>
       <div class="f-row waiting-box" id="waitBox">
         <label>En attente de<input name="waiting_for" maxlength="200" value="${esc(t.waiting_for)}" placeholder="Ex. : retour du fournisseur, validation N+1"></label>
         <label>Relancer le<input type="date" name="follow_up" value="${esc(t.follow_up || '')}"></label>
@@ -642,6 +673,7 @@ function openTaskForm(task = null, defaults = {}) {
     renderWith();
   };
   renderWith();
+  svcPicker('#svcPick', svcSel);
   $('#withPick').addEventListener('click', (e) => {
     const b = e.target.closest('[data-name]');
     if (!b) return;
@@ -718,7 +750,7 @@ function openTaskForm(task = null, defaults = {}) {
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.filter((c) => c.text.trim()),
       waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
-      assignee: f.assignee.value.trim(), with_people: withList, due_time: f.due_time.value || null, repeat: f.repeat.value,
+      assignee: f.assignee.value.trim(), with_people: withList, services: svcSel, due_time: f.due_time.value || null, repeat: f.repeat.value,
     };
     try {
       const fresh = [body.assignee, ...withList].filter((n) => n && !teamNames().some((x) => x.toLowerCase() === n.toLowerCase()));
@@ -747,6 +779,7 @@ function projectCard(p, mini = false) {
   const open = p.tasks.total - p.tasks.done;
   return `<a class="card pcard${mini ? ' mini' : ''}" href="#/projets/${p.id}" style="--c:${p.color}">
     <div class="pcard-head"><i class="pdot big"></i><h3>${esc(p.name)}</h3>${statusChip(p.status)}</div>
+    ${(p.services || []).length ? `<div class="svc-row">${svcChips(p.services)}</div>` : ''}
     ${!mini && p.description ? `<p class="muted clamp">${esc(p.description)}</p>` : ''}
     ${pr ? `<div class="pcard-progress"><div class="pp-label"><span>${pr.label}</span><b>${pct(pr.ratio)}</b></div>${progressHTML(pr.ratio, p.color)}</div>`
          : '<p class="muted small">Pas encore de suivi</p>'}
@@ -810,6 +843,7 @@ function renderProjectDetail() {
       <div>
         <a class="back" href="#/projets">${ic('back')}Projets</a>
         <h1 class="ptitle"><i class="pdot big" style="--c:${p.color}"></i>${esc(p.name)} ${statusChip(p.status)}</h1>
+        ${(p.services || []).length ? `<div class="svc-row">${svcChips(p.services)}</div>` : ''}
         ${p.description ? `<p class="sub pre">${esc(p.description)}</p>` : ''}
         ${p.start_date || p.end_date ? `<p class="sub small">${p.start_date ? `Début : ${fmtShort(p.start_date)}` : ''}${p.start_date && p.end_date ? ' · ' : ''}${p.end_date ? `Fin prévue : ${fmtShort(p.end_date)}` : ''}</p>` : ''}
       </div>
@@ -881,6 +915,7 @@ function openProjectForm(p = null) {
       <h4>Couleur</h4>
       <div class="swatches">${PROJECT_COLORS.map((c) => `<label><input type="radio" name="color" value="${c}" ${c === v.color ? 'checked' : ''}><span style="--c:${c}"></span></label>`).join('')}</div>
 
+      <div class="with-box"><span class="lbl">Services concernés</span><div id="svcPick" class="who-pick"></div></div>
       <details class="fold" ${Object.keys(v.counters || {}).length ? 'open' : ''}>
         <summary>Suivi des postes <span class="muted">(optionnel)</span></summary>
         <div class="f-row">${COUNTERS.map((k) => `<label>${k.label}<input type="number" min="0" name="c_${k.id}" value="${v.counters?.[k.id] ?? ''}"></label>`).join('')}</div>
@@ -913,6 +948,8 @@ function openProjectForm(p = null) {
       refresh();
     } catch (err) { fail(err); }
   });
+  const svcSel = [...(v.services || [])];
+  svcPicker('#svcPick', svcSel);
   f.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const counters = {}, cells = {};
@@ -923,7 +960,7 @@ function openProjectForm(p = null) {
     const body = {
       name: f.name.value, description: f.description.value, status: f.status.value,
       color: f.color.value, start_date: f.start_date.value || null, end_date: f.end_date.value || null,
-      counters, excel: { path: f.x_path.value.trim(), sheet: f.x_sheet.value.trim(), rdv_sheet: f.x_rdv.value.trim(), cells },
+      services: svcSel, counters, excel: { path: f.x_path.value.trim(), sheet: f.x_sheet.value.trim(), rdv_sheet: f.x_rdv.value.trim(), cells },
     };
     try {
       const res = p ? await api(`projects/${p.id}`, { method: 'PUT', body }) : await api('projects', { method: 'POST', body });
@@ -1369,6 +1406,8 @@ function renderSettings() {
   f.short_breaks_min.value = s.short_breaks_min;
   renderModPick();
   f.colleagues.value = (s.colleagues || []).join('\n');
+  S.svcDraft = JSON.parse(JSON.stringify(s.services || []));
+  renderSvcList();
   renderTplList();
   const [m = ['', ''], a = ['', '']] = s.schedule;
   [f.m_start.value, f.m_end.value, f.a_start.value, f.a_end.value] = [m[0], m[1], a[0], a[1]];
@@ -1963,6 +2002,31 @@ document.addEventListener('dblclick', (ev) => {
   applySplit();
 });
 
+/* ================================================================ Services (Paramètres) */
+function renderSvcList() {
+  const el = $('#svcList'); if (!el) return;
+  const team = [...new Set([...(S.settings?.colleagues || []), ...S.svcDraft.flatMap((s) => s.members)])].sort((a, b) => a.localeCompare(b, 'fr'));
+  el.innerHTML = S.svcDraft.map((s, i) => `<div class="svc-card" data-i="${i}">
+      <div class="svc-head"><input type="color" data-svc-color value="${esc(s.color)}"><input data-svc-name maxlength="60" value="${esc(s.name)}" placeholder="Nom du service">
+        <button type="button" class="icon-btn" data-svc-del title="Supprimer ce service">${ic('trash')}</button></div>
+      <div class="who-pick">${team.map((n) => `<button type="button" class="pick${s.members.includes(n) ? ' on' : ''}" data-svc-mem="${esc(n)}">${avatar(n)}${esc(n)}</button>`).join('') || '<span class="muted small">Ajoute d\'abord des collègues dans « Équipe » (puis enregistre).</span>'}</div>
+    </div>`).join('') || '<p class="muted small">Aucun service pour l\'instant.</p>';
+}
+document.addEventListener('input', (e) => {
+  const card = e.target.closest('.svc-card'); if (!card || !S.svcDraft) return;
+  const s = S.svcDraft[Number(card.dataset.i)];
+  if (e.target.matches('[data-svc-name]')) s.name = e.target.value;
+  if (e.target.matches('[data-svc-color]')) s.color = e.target.value;
+});
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#svcAdd')) { S.svcDraft.push({ name: '', color: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4'][S.svcDraft.length % 6], members: [] }); renderSvcList(); $$('[data-svc-name]').pop()?.focus(); return; }
+  const card = e.target.closest('.svc-card'); if (!card || !S.svcDraft) return;
+  const i = Number(card.dataset.i), s = S.svcDraft[i];
+  const mem = e.target.closest('[data-svc-mem]');
+  if (mem) { const n = mem.dataset.svcMem, k = s.members.indexOf(n); if (k >= 0) s.members.splice(k, 1); else s.members.push(n); renderSvcList(); return; }
+  if (e.target.closest('[data-svc-del]')) { S.svcDraft.splice(i, 1); renderSvcList(); }
+});
+
 /* ================================================================ Notes rapides */
 async function loadNotes() {
   try { S.notes = await api('notes'); } catch (e) { fail(e); }
@@ -2294,6 +2358,7 @@ function bind() {
   $('#viewCal').addEventListener('click', () => setTaskView('calendar'));
   $('#taskSearch').addEventListener('input', (e) => { S.filter.q = e.target.value; renderTasks(); });
   $('#filterProject').addEventListener('change', (e) => { S.filter.project = e.target.value; renderTasks(); });
+  $('#filterSvc').addEventListener('change', (e) => { S.filter.svc = e.target.value; renderTasks(); });
   $('#filterWho').addEventListener('change', (e) => { S.filter.who = e.target.value; renderTasks(); });
   $('#filterPrio').addEventListener('change', (e) => { S.filter.prio = e.target.value; renderTasks(); });
   bindTaskDnD();
@@ -2309,6 +2374,7 @@ function bind() {
         weekly_target: Number(f.weekly_target.value), daily_target: Number(f.daily_target.value), short_breaks_min: Number(f.short_breaks_min.value || 0), schedule, work_days,
         modules: readMods('#modPick'),
         colleagues: f.colleagues.value.split('\n'),
+        services: S.svcDraft.filter((x) => x.name.trim()),
       } });
       toast('Paramètres enregistrés', 'ok');
       renderNav(); render(); route();
