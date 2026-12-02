@@ -98,3 +98,7 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 ## Version 0.9.2
 
 - Correction : l'ajout d'une entrée dans le « Journal de bord » d'un projet affichait une erreur interne depuis la 0.9.0.
+
+## Version 0.9.3
+
+- **Journal de bord** : bouton crayon sur chaque entrée pour modifier le texte et la date.

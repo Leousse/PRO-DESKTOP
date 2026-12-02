@@ -535,6 +535,8 @@ body.resizing { user-select: none; cursor: col-resize; }
 .log-item { display: grid; grid-template-columns: 92px 1fr auto; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); align-items: start; }
 .log-date { font-size: 12.5px; font-weight: 650; color: var(--accent); padding-top: 1px; }
 .log-text { font-size: 13.5px; }
+.log-btns { display: flex; gap: 2px; }
+#logEditForm textarea { width: 100%; margin-top: 10px; }
 .log-item .icon-btn { opacity: 0; }
 .log-item:hover .icon-btn, .log-item .icon-btn.confirm { opacity: 1; }
 

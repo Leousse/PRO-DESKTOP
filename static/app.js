@@ -841,7 +841,8 @@ function renderProjectDetail() {
             ${S.projectLog.map((l) => `<div class="log-item">
                 <div class="log-date">${cap(fmtDay(parseISO(l.date), { weekday: 'short', day: 'numeric', month: 'short' }))}</div>
                 <div class="log-text pre">${esc(l.text)}</div>
-                <button class="icon-btn" data-log-del="${l.id}" title="Supprimer">${ic('trash')}</button>
+                <span class="log-btns"><button class="icon-btn" data-log-edit="${l.id}" title="Modifier">${ic('edit')}</button>
+                <button class="icon-btn" data-log-del="${l.id}" title="Supprimer">${ic('trash')}</button></span>
               </div>`).join('') || '<p class="muted">Aucune note pour l\'instant.</p>'}
           </div>
         </div>
@@ -2179,6 +2180,24 @@ function bind() {
     const cell = tgt.closest('.cal-cell');
     if (cell) return openTaskForm(null, { due_date: cell.dataset.date });
 
+    const logEdit = tgt.closest('[data-log-edit]');
+    if (logEdit) {
+      const l = S.projectLog.find((x) => String(x.id) === logEdit.dataset.logEdit);
+      if (!l) return;
+      openModal(`<div class="modal-head"><h2>Modifier l'entrée du journal</h2></div>
+        <form id="logEditForm">
+          <div class="f-row"><label>Date<input type="date" name="date" value="${esc(l.date)}" required></label></div>
+          <textarea name="text" rows="8" required maxlength="5000">${esc(l.text)}</textarea>
+          <div class="f-actions"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Enregistrer</button></div>
+        </form>`);
+      $('#logEditForm textarea').focus();
+      $('#logEditForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try { await api(`log/${l.id}`, { method: 'PUT', body: { text: f.text.value, date: f.date.value } }); closeModal(); await refresh(); } catch (er) { fail(er); }
+      });
+      return;
+    }
     const logDel = tgt.closest('[data-log-del]');
     if (logDel) {
       if (!armed(logDel, 'Supprimer ?')) return;

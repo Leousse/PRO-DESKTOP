@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1722,6 +1722,17 @@ class Handler(BaseHTTPRequestHandler):
                     res = dict(con.execute("SELECT * FROM project_log WHERE id = ?",
                                            (cur.lastrowid,)).fetchone())
                 return self._json(201, res)
+
+            case ("PUT", ["log", lid]):
+                txt = text(body.get("text"), 5000)
+                if not txt:
+                    raise ApiError(400, "Le texte est vide")
+                day = parse_date(body.get("date") or date.today().isoformat())
+                with tx() as con:
+                    if con.execute("UPDATE project_log SET text = ?, date = ? WHERE id = ?", (txt, day, to_id(lid))).rowcount == 0:
+                        raise ApiError(404, "Entrée introuvable")
+                    res = dict(con.execute("SELECT * FROM project_log WHERE id = ?", (to_id(lid),)).fetchone())
+                return self._json(200, res)
 
             case ("DELETE", ["log", lid]):
                 with tx() as con:
