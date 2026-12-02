@@ -828,6 +828,7 @@ function renderProjectDetail() {
           <form class="quick-add inline" id="projQuickAdd"><input name="title" placeholder="+ Ajouter une tâche à ce projet" autocomplete="off" maxlength="300"></form>
         </div>
       </div>
+      <div class="splitter" id="pdSplit" title="Glisse pour changer la largeur (double-clic : par défaut)"></div>
       <div class="col">
         <div class="card">
           <div class="card-head"><h3>Journal de bord</h3></div>
@@ -1524,6 +1525,7 @@ function render() {
   if (S.page === 'projets') renderProjects();
   if (S.page === 'avancement') renderAv();
   if (S.page === 'notes') renderNotes();
+  if (S.page === 'projets' && S.projectId) applySplit();
 }
 
 /* ================================================================ Avancement (toute la feuille + graphiques) */
@@ -1933,6 +1935,32 @@ function openModal(html) {
   if (first) first.focus();
 }
 function closeModal() { $('#modal').hidden = true; $('#modalBox').innerHTML = ''; }
+
+/* ================================================================ Largeur des colonnes d'un projet */
+const SPLIT_KEY = 'bureau-proj-split';
+function applySplit() {
+  const g = $('.g-detail'); if (!g) return;
+  let v = null; try { v = localStorage.getItem(SPLIT_KEY); } catch (e) { /* ignore */ }
+  if (v) g.style.setProperty('--l', v + '%'); else g.style.removeProperty('--l');
+}
+document.addEventListener('mousedown', (ev) => {
+  const h = ev.target.closest('#pdSplit'); if (!h) return;
+  ev.preventDefault();
+  const g = h.parentElement, r = g.getBoundingClientRect();
+  const move = (e) => {
+    const pct = Math.max(30, Math.min(75, ((e.clientX - r.left) / r.width) * 100));
+    g.style.setProperty('--l', pct.toFixed(1) + '%');
+    try { localStorage.setItem(SPLIT_KEY, pct.toFixed(1)); } catch (x) { /* ignore */ }
+  };
+  const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); };
+  document.body.classList.add('resizing');
+  document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+});
+document.addEventListener('dblclick', (ev) => {
+  if (!ev.target.closest('#pdSplit')) return;
+  try { localStorage.removeItem(SPLIT_KEY); } catch (e) { /* ignore */ }
+  applySplit();
+});
 
 /* ================================================================ Notes rapides */
 async function loadNotes() {

@@ -498,8 +498,13 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius
 .back .ic { width: 16px; height: 16px; }
 .ptitle { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ptitle .pstatus { font-size: 12px; }
-.g-detail { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; align-items: start; }
-.g-detail .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.g-detail { display: grid; grid-template-columns: minmax(0, var(--l, 59%)) 14px minmax(0, 1fr); gap: 0; align-items: start; }
+.g-detail > .col { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; flex: none; gap: 16px; min-width: 0; position: static; }
+.splitter { align-self: stretch; cursor: col-resize; position: relative; }
+.splitter::after { content: ''; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--border); transition: background .15s; }
+.splitter:hover::after, body.resizing .splitter::after { background: var(--accent); }
+body.resizing { user-select: none; cursor: col-resize; }
+.g-detail .card { resize: vertical; overflow: auto; min-height: 90px; }
 .counter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
 .counter { background: var(--surface-2); border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .counter span { font-size: 12px; color: var(--muted); font-weight: 600; }
@@ -674,7 +679,8 @@ textarea.report { width: 100%; font-family: var(--mono); font-size: 12.5px; line
 
 /* ============================================================ Responsive */
 @media (max-width: 1150px) {
-  .g-detail { grid-template-columns: 1fr; }
+  .g-detail { grid-template-columns: 1fr; gap: 16px; }
+  .splitter { display: none; }
   .kanban { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .counter-grid { grid-template-columns: repeat(2, 1fr); }
   .g-hours { grid-template-columns: repeat(3, 1fr); }

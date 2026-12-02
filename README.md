@@ -90,3 +90,7 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Notes rapides** (menu « Notes ») : ajout en une ligne, case « fait », bouton « Tâche » pour transformer une note en tâche.
 - **Liste de PC collée** : colle des noms de PC (bouton « Coller une liste » ou « Liste… ») pour voir lesquels sont allumés, puis « Copier les éteints ».
 - Bouton « Copier les éteints » sur la page Avancement.
+
+## Version 0.9.1
+
+- **Fiche projet** : la mise en page est corrigée (les cartes prennent toute la largeur de leur colonne). Glisse la barre entre les deux colonnes pour changer leur largeur (double-clic : retour au réglage par défaut), et tire le coin en bas à droite d'une carte pour changer sa hauteur.
