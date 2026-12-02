@@ -94,3 +94,7 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 ## Version 0.9.1
 
 - **Fiche projet** : la mise en page est corrigée (les cartes prennent toute la largeur de leur colonne). Glisse la barre entre les deux colonnes pour changer leur largeur (double-clic : retour au réglage par défaut), et tire le coin en bas à droite d'une carte pour changer sa hauteur.
+
+## Version 0.9.2
+
+- Correction : l'ajout d'une entrée dans le « Journal de bord » d'un projet affichait une erreur interne depuis la 0.9.0.

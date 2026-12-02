@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1771,11 +1771,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, res)
 
             case ("POST", ["notes"]):
-                text = str(body.get("text") or "").strip()[:2000]
-                if not text:
+                ntext = str(body.get("text") or "").strip()[:2000]
+                if not ntext:
                     raise ApiError(400, "Note vide")
                 with tx() as con:
-                    cur = con.execute("INSERT INTO notes(text, created_at) VALUES(?, ?)", (text, now_iso()))
+                    cur = con.execute("INSERT INTO notes(text, created_at) VALUES(?, ?)", (ntext, now_iso()))
                     res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (cur.lastrowid,)).fetchone())
                 return self._json(200, res)
 
@@ -1784,11 +1784,11 @@ class Handler(BaseHTTPRequestHandler):
                     old = con.execute("SELECT * FROM notes WHERE id = ?", (to_id(nid),)).fetchone()
                     if not old:
                         raise ApiError(404, "Note introuvable")
-                    text = str(body["text"]).strip()[:2000] if "text" in body else old["text"]
-                    if not text:
+                    ntext = str(body["text"]).strip()[:2000] if "text" in body else old["text"]
+                    if not ntext:
                         raise ApiError(400, "Note vide")
                     done = int(bool(body["done"])) if "done" in body else old["done"]
-                    con.execute("UPDATE notes SET text = ?, done = ? WHERE id = ?", (text, done, old["id"]))
+                    con.execute("UPDATE notes SET text = ?, done = ? WHERE id = ?", (ntext, done, old["id"]))
                     res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (old["id"],)).fetchone())
                 return self._json(200, res)
 
