@@ -1044,6 +1044,53 @@ function renderRdv() {
     ${r.upcoming ? `<p class="muted small">${plural(r.upcoming, 'autre RDV planifié')} après.</p>` : ''}`;
 }
 
+/* ================================================================ Agenda (Outlook / .ics) et Obsidian */
+async function loadAgenda({ force = false } = {}) {
+  if (S.settings?.agenda_source === 'off' || !S.settings) { S.agenda = null; return renderAgenda(); }
+  if (S.agendaLoading || (!force && Date.now() - (S.agendaAt || 0) < 60000)) return;
+  S.agendaLoading = true;
+  try { S.agenda = await api('agenda?days=7'); S.agendaError = ''; } catch (e) { S.agendaError = e.msg || e.message; }
+  S.agendaLoading = false; S.agendaAt = Date.now();
+  if (S.page === 'accueil') renderAgenda();
+}
+function renderAgenda() {
+  const el = $('#homeAgenda'); if (!el) return;
+  const on = S.settings?.agenda_source && S.settings.agenda_source !== 'off';
+  el.hidden = !on;
+  if (!on) return;
+  const head = `<div class="card-head"><h3>Agenda</h3><button type="button" class="btn ghost small" data-agenda-refresh>${ic('sync')}Actualiser</button></div>`;
+  if (S.agendaError) { el.innerHTML = `${head}<p class="neg">${esc(S.agendaError)}</p>`; return; }
+  if (!S.agenda) { el.innerHTML = `${head}<p class="muted">Chargement…</p>`; return; }
+  const byDay = {};
+  S.agenda.events.forEach((e) => { (byDay[e.start.slice(0, 10)] ||= []).push(e); });
+  const days = Object.keys(byDay).sort();
+  el.innerHTML = head + (days.length ? days.map((d) => `<div class="ag-day"><b>${d === todayISO() ? 'Aujourd\'hui' : esc(cap(fmtDay(parseISO(d), { weekday: 'long', day: 'numeric', month: 'short' })))}</b>
+      ${byDay[d].map((e) => `<div class="ag-ev"><span class="mono">${e.allday ? 'Journée' : esc(e.start.slice(11))}${!e.allday && e.end.slice(11) !== e.start.slice(11) ? '–' + esc(e.end.slice(11)) : ''}</span><span>${esc(e.title)}${e.location ? ` <span class="muted small">· ${esc(e.location)}</span>` : ''}</span></div>`).join('')}</div>`).join('')
+    : '<p class="muted">Aucun rendez-vous dans les 7 prochains jours.</p>');
+}
+async function agendaTest(b) {
+  const f = $('#settingsForm'), out = $('#agendaTestRes');
+  out.textContent = 'Test en cours…'; b.disabled = true;
+  try {
+    S.settings = await api('settings', { method: 'PUT', body: { agenda_source: f.agenda_source.value, ics_path: f.ics_path.value } });
+    S.agendaAt = 0;
+    const r = await api('agenda?days=7');
+    out.textContent = r.source === 'off' ? 'Agenda désactivé.' : `OK : ${r.events.length} rendez-vous dans les 7 prochains jours.`;
+  } catch (e) { out.textContent = e.msg || e.message; }
+  b.disabled = false;
+}
+async function obsExport(btn, out) {
+  if (btn) btn.disabled = true;
+  try {
+    if (out) S.settings = await api('settings', { method: 'PUT', body: { obsidian_path: $('#settingsForm').obsidian_path.value } });
+    const r = await api('obsidian/export', { method: 'POST', body: {} });
+    const msg = `${r.files} fichiers écrits dans ${r.folder}`;
+    if (out) out.textContent = msg;
+    toast(msg, 'ok');
+  } catch (e) { if (out) out.textContent = ''; fail(e); }
+  if (btn) btn.disabled = false;
+}
+
 async function loadRdv({ force = false } = {}) {
   if (S.rdvLoading || (!force && Date.now() - S.rdvAt < 60000)) return;
   S.rdvLoading = true;
@@ -1406,6 +1453,9 @@ function renderSettings() {
   f.short_breaks_min.value = s.short_breaks_min;
   renderModPick();
   f.colleagues.value = (s.colleagues || []).join('\n');
+  f.agenda_source.value = s.agenda_source || 'off';
+  f.ics_path.value = s.ics_path || '';
+  f.obsidian_path.value = s.obsidian_path || '';
   S.svcDraft = JSON.parse(JSON.stringify(s.services || []));
   renderSvcList();
   renderTplList();
@@ -1939,6 +1989,10 @@ function bindAv() {
     }
     if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
     if (ev.target.closest('[data-pc-list]')) return openPcList();
+    if (ev.target.closest('[data-agenda-refresh]')) return loadAgenda({ force: true });
+    if (ev.target.closest('[data-obs-export]')) return obsExport(ev.target.closest('[data-obs-export]'));
+    if (ev.target.closest('#obsExport')) return obsExport(ev.target.closest('#obsExport'), $('#obsRes'));
+    if (ev.target.closest('#agendaTest')) return agendaTest(ev.target.closest('#agendaTest'));
     if (ev.target.closest('#openSearch')) return openSearch();
     if (ev.target.closest('#avCopyDown')) {
       const down = [...new Set(avFiltered().map((i) => i.pc).filter((h) => h && ['down', 'dns'].includes(S.ping[h]?.state)))];
@@ -2191,7 +2245,7 @@ async function route() {
     back.innerHTML = `${ic('back')}${esc(p ? p.name : 'Projets')}`;
   }
   render();
-  if (S.page === 'accueil') loadRdv();
+  if (S.page === 'accueil') { loadRdv(); loadAgenda(); }
   if (S.page === 'avancement') loadAv();
   if (S.page === 'notes') loadNotes();
   window.scrollTo(0, 0);
@@ -2375,7 +2429,9 @@ function bind() {
         modules: readMods('#modPick'),
         colleagues: f.colleagues.value.split('\n'),
         services: S.svcDraft.filter((x) => x.name.trim()),
+        agenda_source: f.agenda_source.value, ics_path: f.ics_path.value, obsidian_path: f.obsidian_path.value,
       } });
+      S.agendaAt = 0;
       toast('Paramètres enregistrés', 'ok');
       renderNav(); render(); route();
     } catch (e) { fail(e); }

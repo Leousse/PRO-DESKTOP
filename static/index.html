@@ -38,6 +38,7 @@
       <div class="grid g-home">
         <div class="card timer-card" data-timer></div>
         <div class="card" id="homeWeek"></div>
+        <div class="card span-2" id="homeAgenda" hidden></div>
         <div class="card span-2" id="homeRdv"></div>
         <div class="card list-card" id="homeToday"></div>
         <div class="card list-card" id="homeFollow"></div>
@@ -47,7 +48,7 @@
 
     <!-- ================================================= NOTES -->
     <section class="page" id="page-notes">
-      <header class="page-head"><div><h1>Notes</h1><p class="sub">Pour noter vite un numéro, un nom de poste, un truc à ne pas oublier. Transforme une note en tâche en un clic.</p></div></header>
+      <header class="page-head"><div><h1>Notes</h1><p class="sub">Pour noter vite un numéro, un nom de poste, un truc à ne pas oublier. Transforme une note en tâche en un clic.</p></div><div class="actions"><button type="button" class="btn ghost" data-obs-export>Exporter vers Obsidian</button></div></header>
       <div class="card">
         <form id="noteForm" class="quick-add"><input name="text" placeholder="+ Nouvelle note (Entrée pour ajouter)" autocomplete="off" maxlength="2000"></form>
         <div id="noteList" class="note-list"></div>
@@ -167,6 +168,14 @@
         <h4>Équipe</h4>
         <p class="hint">Les collègues à qui tu peux assigner des tâches (un nom par ligne). Ils sont aussi ajoutés automatiquement quand tu tapes un nouveau nom dans une tâche. Ça reste un simple repère sur ton tableau : rien n'est envoyé à personne.</p>
         <div class="f-row one"><label>Collègues<textarea name="colleagues" rows="4" placeholder="Prénom Nom&#10;Prénom Nom"></textarea></label></div>
+        <h4>Agenda et Obsidian</h4>
+        <p class="hint">Affiche tes rendez-vous sur l'accueil (lecture seule, rien n'est modifié dans Outlook) et exporte tes notes, ton journal et tes journées en fichiers Markdown dans ton coffre Obsidian.</p>
+        <div class="f-row"><label>Source de l'agenda
+          <select name="agenda_source"><option value="off">Désactivé</option><option value="outlook">Outlook classique installé sur ce PC</option><option value="ics">Fichier .ics exporté</option></select></label>
+          <label>Chemin du fichier .ics (si choisi)<input name="ics_path" placeholder="C:\Users\moi\Documents\calendrier.ics" autocomplete="off"></label></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="agendaTest">Tester l'agenda</button><span class="muted small" id="agendaTestRes"></span></div>
+        <div class="f-row one"><label>Dossier de ton coffre Obsidian<input name="obsidian_path" placeholder="C:\Users\moi\Documents\MonCoffre" autocomplete="off"></label></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="obsExport">Exporter vers Obsidian maintenant</button><span class="muted small" id="obsRes"></span></div>
         <h4>Services de la DSI</h4>
         <p class="hint">Crée tes services et place-y les personnes que tu veux (choisies parmi tes collègues ci-dessus, enregistre d'abord les nouveaux noms). Ensuite tu peux dire qu'une tâche ou un projet est « avec » tel service. Le filtre d'un service montre aussi les tâches de ses membres.</p>
         <div id="svcList" class="svc-list"></div>

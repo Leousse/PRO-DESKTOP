@@ -108,3 +108,10 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Paramètres → Services de la DSI** : crée tes services (nom + couleur) et place-y les personnes de ton équipe.
 - **Tâches et projets** : champ « Services concernés » pour dire qu'une tâche ou un projet est « avec » tel ou tel service. Les services apparaissent en pastilles de couleur sur les cartes et la fiche projet.
 - **Filtre par service** sur la page Tâches : montre les tâches taguées avec ce service ainsi que celles de ses membres.
+
+## Version 0.11.0 : agenda et Obsidian
+
+- **Agenda sur l'accueil** (Paramètres → Agenda et Obsidian) : tes rendez-vous des 7 prochains jours, en lecture seule. Deux sources :
+  - **Outlook classique** installé sur le PC (lu via PowerShell, rien n'est stocké, rien n'est modifié). Ne fonctionne pas avec le « nouvel Outlook ». Les rendez-vous marqués « Privé » s'affichent comme « Privé ».
+  - **Fichier .ics** exporté depuis ton calendrier (les rendez-vous récurrents ne sont pas développés).
+- **Export vers Obsidian** : bouton « Exporter vers Obsidian » (page Notes et Paramètres). Crée un dossier `Bureau` dans ton coffre avec `Notes rapides.md`, un fichier par projet (journal + tâches) et une note par jour dans `Quotidien/` (heures, tâches terminées, journal, notes), reliés par des liens `[[...]]`. Les fichiers de ce dossier sont réécrits à chaque export : écris tes propres notes ailleurs dans ton coffre.

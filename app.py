@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -77,6 +77,9 @@ DEFAULT_SETTINGS = {
     "work_days": json.dumps([1, 2, 3, 4, 5]),  # 1 = lundi ... 7 = dimanche
     "colleagues": "[]",
     "services": "[]",
+    "agenda_source": "off",   # off | outlook | ics
+    "ics_path": "",
+    "obsidian_path": "",
     "task_templates": "[]",
     "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement")}),
     "setup_done": "0",
@@ -257,6 +260,9 @@ def public_settings(con):
         "rdv_sheet": get_setting(con, "rdv_sheet") or "",
         "colleagues": json.loads(get_setting(con, "colleagues") or "[]"),
         "services": json.loads(get_setting(con, "services") or "[]"),
+        "agenda_source": get_setting(con, "agenda_source") or "off",
+        "ics_path": get_setting(con, "ics_path") or "",
+        "obsidian_path": get_setting(con, "obsidian_path") or "",
         "task_templates": json.loads(get_setting(con, "task_templates") or "[]"),
         "modules": {**{k: True for k in MODULES}, **json.loads(get_setting(con, "modules") or "{}")},
         "setup_done": get_setting(con, "setup_done") == "1",
@@ -472,6 +478,14 @@ def clean_settings(body):
         if len(names) > 80:
             raise ApiError(400, "80 collègues maximum")
         out["colleagues"] = json.dumps(names, ensure_ascii=False)
+    if "agenda_source" in body:
+        if body["agenda_source"] not in ("off", "outlook", "ics"):
+            raise ApiError(400, "Source d'agenda inconnue")
+        out["agenda_source"] = body["agenda_source"]
+    if "ics_path" in body:
+        out["ics_path"] = text(body["ics_path"], 500).strip().strip('"')
+    if "obsidian_path" in body:
+        out["obsidian_path"] = text(body["obsidian_path"], 500).strip().strip('"')
     if "services" in body:
         out["services"] = json.dumps(clean_services(body["services"]), ensure_ascii=False)
     if "work_days" in body:
@@ -763,6 +777,193 @@ def clean_project(d):
         "counters": json.dumps(counters), "excel": json.dumps(excel, ensure_ascii=False),
         "services": json.dumps(clean_service_names(d.get("services") or []), ensure_ascii=False),
     }
+
+
+# --------------------------------------------------------------------------- agenda (Outlook local ou fichier .ics)
+_AGENDA_CACHE = {}
+
+_PS_OUTLOOK = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$o = New-Object -ComObject Outlook.Application
+$cal = $o.GetNamespace('MAPI').GetDefaultFolder(9)
+$items = $cal.Items
+$items.IncludeRecurrences = $true
+$items.Sort('[Start]')
+$s = (Get-Date).Date.AddDays(__BACK__)
+$e = (Get-Date).Date.AddDays(__FWD__)
+$f = "[Start] >= '" + $s.ToString('g') + "' AND [Start] < '" + $e.ToString('g') + "'"
+$out = @()
+foreach ($i in $items.Restrict($f)) {
+  $subj = $i.Subject
+  if ($i.Sensitivity -ge 2) { $subj = 'Privé' }
+  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus }
+}
+ConvertTo-Json -InputObject @($out) -Compress
+"""
+
+
+def agenda_outlook(back, fwd):
+    if os.name != "nt":
+        raise ApiError(400, "La lecture d'Outlook ne fonctionne que sous Windows (Outlook classique installé).")
+    script = _PS_OUTLOOK.replace("__BACK__", str(int(back))).replace("__FWD__", str(int(fwd)))
+    enc = __import__("base64").b64encode(script.encode("utf-16-le")).decode()
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ApiError(400, f"Impossible de lancer PowerShell : {e}")
+    if r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        hint = ("Outlook classique introuvable : le « nouvel Outlook » ne permet pas cette lecture. "
+                "Désactive l'interrupteur « Nouvel Outlook » ou utilise un fichier .ics.") if "COM" in (r.stderr or "") else ""
+        raise ApiError(400, f"Lecture d'Outlook impossible. {hint} ({err[0][:200] if err else 'erreur inconnue'})".strip())
+    out = (r.stdout or "").strip()
+    data = json.loads(out) if out else []
+    return data if isinstance(data, list) else [data]
+
+
+def _ics_unfold(txt):
+    lines = []
+    for ln in txt.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if ln[:1] in (" ", "\t") and lines:
+            lines[-1] += ln[1:]
+        else:
+            lines.append(ln)
+    return lines
+
+
+def _ics_dt(val):
+    v = val.strip()
+    try:
+        if len(v) == 8:
+            return datetime.strptime(v, "%Y%m%d"), True
+        return datetime.strptime(v.rstrip("Z")[:15], "%Y%m%dT%H%M%S"), False
+    except ValueError:
+        return None, False
+
+
+def agenda_ics(path, back, fwd):
+    p = Path(path) if path else None
+    if not p or not p.is_file():
+        raise ApiError(400, "Fichier .ics introuvable. Vérifie le chemin dans Paramètres.")
+    lines = _ics_unfold(p.read_text(encoding="utf-8", errors="replace"))
+    lo = datetime.combine(date.today() + timedelta(days=back), datetime.min.time())
+    hi = datetime.combine(date.today() + timedelta(days=fwd), datetime.min.time())
+    out, ev = [], None
+    for ln in lines:
+        if ln == "BEGIN:VEVENT":
+            ev = {}
+        elif ln == "END:VEVENT" and ev is not None:
+            st, allday = _ics_dt(ev.get("DTSTART", ""))
+            en, _ = _ics_dt(ev.get("DTEND", ""))
+            if st and lo <= st < hi:
+                en = en or st
+                out.append({"title": ev.get("SUMMARY", "(sans titre)").replace("\\,", ",").replace("\\n", " "),
+                            "start": st.strftime("%Y-%m-%dT%H:%M"), "end": en.strftime("%Y-%m-%dT%H:%M"),
+                            "allday": allday, "location": ev.get("LOCATION", "").replace("\\,", ","), "busy": 2})
+            ev = None
+        elif ev is not None and ":" in ln:
+            k, v = ln.split(":", 1)
+            ev[k.split(";")[0].upper()] = v
+    out.sort(key=lambda e: e["start"])
+    return out
+
+
+def get_agenda(src, ics_path, back=0, fwd=7):
+    if src == "off":
+        return {"source": "off", "events": []}
+    key = (src, ics_path, back, fwd)
+    hit = _AGENDA_CACHE.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    events = agenda_outlook(back, fwd) if src == "outlook" else agenda_ics(ics_path, back, fwd)
+    res = {"source": src, "events": events, "at": datetime.now().isoformat(timespec="seconds")}
+    _AGENDA_CACHE.clear()
+    _AGENDA_CACHE[key] = (time.time(), res)
+    return res
+
+
+# --------------------------------------------------------------------------- export vers Obsidian
+def _safe_name(n):
+    n = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", str(n)).strip().strip(".")
+    return re.sub(r"\s+", " ", n)[:80] or "Sans nom"
+
+
+def _mins(a, b):
+    try:
+        (h1, m1), (h2, m2) = (map(int, a.split(":")), map(int, b.split(":")))
+        return (h2 * 60 + m2) - (h1 * 60 + m1)
+    except Exception:
+        return 0
+
+
+def export_obsidian(con):
+    root = (get_setting(con, "obsidian_path") or "").strip()
+    if not root or not Path(root).is_dir():
+        raise ApiError(400, "Dossier Obsidian introuvable. Indique le dossier de ton coffre dans Paramètres → Obsidian.")
+    base = Path(root) / "Bureau"
+    (base / "Quotidien").mkdir(parents=True, exist_ok=True)
+    (base / "Projets").mkdir(exist_ok=True)
+    head = "---\nbureau: auto\n---\n> Fichier généré par Bureau : il est réécrit à chaque export. Tes propres notes vont ailleurs dans ton coffre.\n\n"
+    written = 0
+
+    def put(path, content):
+        nonlocal written
+        path.write_text(head + content, encoding="utf-8", newline="\n")
+        written += 1
+
+    projects = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM projects")}
+    pname = lambda pid: f"Projet - {_safe_name(projects[pid])}" if pid in projects else None
+    notes = [dict(r) for r in con.execute("SELECT * FROM notes ORDER BY done, id DESC")]
+    put(base / "Notes rapides.md", "# Notes rapides\n\n" + ("\n".join(
+        f"- [{'x' if n['done'] else ' '}] " + n["text"].replace("\n", "\n  ") for n in notes) or "_Aucune note._") + "\n")
+
+    logs = [dict(r) for r in con.execute("SELECT * FROM project_log ORDER BY date DESC, id DESC")]
+    for pid, name in projects.items():
+        mine = [l for l in logs if l["project_id"] == pid]
+        pr = dict(con.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone())
+        body = f"# {name}\n\n" + (pr["description"].strip() + "\n\n" if pr["description"].strip() else "") + "## Journal de bord\n\n"
+        body += "\n".join(f"### {l['date']}\n{l['text']}\n" for l in mine) or "_Aucune entrée._\n"
+        tasks = [dict(r) for r in con.execute("SELECT title, status, due_date FROM tasks WHERE project_id = ? ORDER BY status = 'done', due_date", (pid,))]
+        if tasks:
+            body += "\n## Tâches\n\n" + "\n".join(
+                f"- [{'x' if t['status'] == 'done' else ' '}] {t['title']}" + (f" (échéance {t['due_date']})" if t["due_date"] and t["status"] != "done" else "") for t in tasks) + "\n"
+        put(base / "Projets" / f"{pname(pid)}.md", body)
+
+    days = {}
+    day = lambda d: days.setdefault(d, {"done": [], "due": [], "hours": [], "log": [], "notes": []})
+    for r in con.execute("SELECT title, done_at, due_date, status, project_id FROM tasks"):
+        if r["done_at"]:
+            day(r["done_at"][:10])["done"].append(r)
+        elif r["due_date"] and r["status"] != "done":
+            day(r["due_date"])["due"].append(r)
+    for r in con.execute("SELECT * FROM entries"):
+        day(r["date"])["hours"].append(dict(r))
+    for l in logs:
+        day(l["date"])["log"].append(l)
+    for n in notes:
+        day(n["created_at"][:10])["notes"].append(n)
+    for d, c in sorted(days.items()):
+        parts = [f"# {d}\n"]
+        if c["hours"]:
+            parts.append("## Heures\n" + "\n".join(
+                f"- {TYPES.get(e['type'], e['type'])}" + (f" {e['start_time']}–{e['end_time']}" if e["start_time"] and e["end_time"] else "") + (f" · {e['note']}" if e["note"] else "") for e in c["hours"]) + "\n")
+        if c["done"]:
+            parts.append("## Tâches terminées\n" + "\n".join(
+                f"- [x] {t['title']}" + (f" ([[{pname(t['project_id'])}]])" if pname(t["project_id"]) else "") for t in c["done"]) + "\n")
+        if c["due"]:
+            parts.append("## À faire ce jour\n" + "\n".join(
+                f"- [ ] {t['title']}" + (f" ([[{pname(t['project_id'])}]])" if pname(t["project_id"]) else "") for t in c["due"]) + "\n")
+        if c["log"]:
+            parts.append("## Journal de bord\n" + "\n".join(
+                f"- **[[{pname(l['project_id'])}]]** : {l['text']}".replace("\n", "\n  ") for l in c["log"] if pname(l["project_id"])) + "\n")
+        if c["notes"]:
+            parts.append("## Notes\n" + "\n".join(f"- {n['text']}".replace("\n", "\n  ") for n in c["notes"]) + "\n")
+        put(base / "Quotidien" / f"{d}.md", "\n".join(parts))
+    return {"folder": str(base), "files": written}
+
 
 
 # --------------------------------------------------------------------------- lecture Excel
@@ -1817,6 +2018,20 @@ class Handler(BaseHTTPRequestHandler):
                 if not cfg:
                     return self._json(200, {"configured": False})
                 return self._json(200, {"configured": True, **read_avancement(*cfg)})
+
+            case ("GET", ["agenda"]):
+                try:
+                    back = max(-30, min(0, int(arg("back") or 0)))
+                    fwd = max(1, min(60, int(arg("days") or 7)))
+                except ValueError:
+                    raise ApiError(400, "Paramètres invalides")
+                with tx() as con:  # on ne garde pas le verrou pendant la lecture d'Outlook (peut etre lente)
+                    src, ics = get_setting(con, "agenda_source") or "off", get_setting(con, "ics_path") or ""
+                return self._json(200, get_agenda(src, ics, back, fwd))
+
+            case ("POST", ["obsidian", "export"]):
+                with tx() as con:
+                    return self._json(200, export_obsidian(con))
 
             case ("GET", ["search"]):
                 with tx() as con:

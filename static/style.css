@@ -784,3 +784,9 @@ textarea.report { width: 100%; font-family: var(--mono); font-size: 12.5px; line
 .svc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .svc-head input[type=color] { width: 34px; height: 34px; padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
 .svc-head input[data-svc-name] { flex: 1; }
+
+/* ---- agenda (v0.11) */
+.ag-day { margin-top: 10px; }
+.ag-day > b { font-size: 12.5px; color: var(--muted); text-transform: capitalize; }
+.ag-ev { display: flex; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.ag-ev .mono { min-width: 92px; color: var(--muted); font-size: 12.5px; }
