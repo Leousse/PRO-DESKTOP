@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -225,6 +225,8 @@ def init_db():
                 con.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
         if "services" not in have:
             con.execute("ALTER TABLE tasks ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")        # v0.10 : services de la DSI
+        if "fields" not in have:
+            con.execute("ALTER TABLE tasks ADD COLUMN fields TEXT NOT NULL DEFAULT '[]'")          # v0.12 : champs de ticket
         if "services" not in [r[1] for r in con.execute("PRAGMA table_info(projects)")]:
             con.execute("ALTER TABLE projects ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")
         first_start = con.execute("SELECT 1 FROM settings WHERE key = 'setup_done'").fetchone() is None
@@ -457,6 +459,7 @@ def clean_settings(body):
                 "priority": prio if prio in PRIORITIES else "normal",
                 "tags": [text(x, 40) for x in (tp.get("tags") or [])[:12] if text(x, 40)],
                 "checklist": [text(x, 300) for x in (tp.get("checklist") or [])[:100] if text(x, 300)],
+                "fields": clean_fields(tp.get("fields") or []),
             })
         out["task_templates"] = json.dumps(clean, ensure_ascii=False)
     if "modules" in body:
@@ -532,13 +535,27 @@ def clean_service_names(raw):
     return out
 
 
+def clean_fields(raw):
+    """Champs d'un ticket : [{label, value}] (ex. CPU, RAM, IP...)."""
+    if not isinstance(raw, list) or len(raw) > 40:
+        raise ApiError(400, "40 champs maximum")
+    out = []
+    for f in raw:
+        if not isinstance(f, dict):
+            continue
+        label = text(f.get("label"), 60).strip()
+        if label:
+            out.append({"label": label, "value": text(f.get("value"), 500).strip()})
+    return out
+
+
 def row_to_task(r):
     return {
         "id": r["id"], "title": r["title"], "description": r["description"],
         "status": r["status"], "priority": r["priority"], "due_date": r["due_date"],
         "project_id": r["project_id"], "tags": json.loads(r["tags"]),
         "checklist": json.loads(r["checklist"]), "waiting_for": r["waiting_for"],
-        "assignee": r["assignee"], "repeat": r["repeat"], "with_people": json.loads(r["with_people"]), "services": json.loads(r["services"]), "due_time": r["due_time"],
+        "assignee": r["assignee"], "repeat": r["repeat"], "with_people": json.loads(r["with_people"]), "services": json.loads(r["services"]), "fields": json.loads(r["fields"]), "due_time": r["due_time"],
         "follow_up": r["follow_up"], "position": r["position"],
         "created_at": r["created_at"], "done_at": r["done_at"],
     }
@@ -591,6 +608,7 @@ def clean_task(con, d):
         if n and n.lower() != assignee.lower() and n.lower() not in [x.lower() for x in with_people]:
             with_people.append(n)
     services = clean_service_names(d.get("services") or [])
+    fields = clean_fields(d.get("fields") or [])
     due_date = opt_date(d.get("due_date"), "Échéance")
     due_time = d.get("due_time") or None
     if due_time is not None and not (isinstance(due_time, str) and TIME_RE.match(due_time)):
@@ -609,13 +627,14 @@ def clean_task(con, d):
         "repeat": repeat,
         "with_people": json.dumps(with_people, ensure_ascii=False),
         "services": json.dumps(services, ensure_ascii=False),
+        "fields": json.dumps(fields, ensure_ascii=False),
         "follow_up": opt_date(d.get("follow_up"), "Date de relance"),
         "position": position,
     }
 
 
 TASK_COLS = ("title", "description", "status", "priority", "due_date", "project_id",
-             "tags", "checklist", "waiting_for", "assignee", "repeat", "with_people", "services", "due_time", "follow_up", "position")
+             "tags", "checklist", "waiting_for", "assignee", "repeat", "with_people", "services", "fields", "due_time", "follow_up", "position")
 
 
 def next_due(base, repeat, work_days):
@@ -655,10 +674,10 @@ def make_next_occurrence(con, t):
     checklist = [{"text": c["text"], "done": False} for c in json.loads(t["checklist"])]
     con.execute(
         "INSERT INTO tasks(title, description, status, priority, due_date, due_time, project_id, tags, checklist, "
-        "waiting_for, assignee, with_people, services, repeat, follow_up, position, created_at) "
-        "VALUES(?, ?, 'todo', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, NULL, ?, ?)",
+        "waiting_for, assignee, with_people, services, fields, repeat, follow_up, position, created_at) "
+        "VALUES(?, ?, 'todo', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, NULL, ?, ?)",
         (t["title"], t["description"], t["priority"], next_due(base, t["repeat"], wd), t["due_time"], t["project_id"],
-         t["tags"], json.dumps(checklist, ensure_ascii=False), t["assignee"], t["with_people"], t["services"], t["repeat"],
+         t["tags"], json.dumps(checklist, ensure_ascii=False), t["assignee"], t["with_people"], t["services"], t["fields"], t["repeat"],
          (mx or 0) + 1, now_iso()))
 
 

@@ -345,6 +345,12 @@ const whoChip = (t) => [
   (t.with_people || []).length ? `<span class="meta who" data-tip="Avec : ${esc(t.with_people.join(', '))}"><span class="avs">${t.with_people.slice(0, 3).map(avatar).join('')}</span>avec ${esc(t.with_people.map((n) => n.split(/\s+/)[0]).join(', '))}</span>` : '',
   svcChips(t.services),
 ].join('');
+const BUILTIN_TPL = [{
+  id: 'builtin-vm', name: 'Création de VM (exemple)', title: 'Création d\'une VM', description: '', priority: 'normal', tags: ['vm'],
+  checklist: ['Valider la demande', 'Créer la VM', 'Configurer le réseau (IP, VLAN)', 'Installer l\'OS et les mises à jour', 'Ajouter à la supervision / sauvegarde', 'Livrer et clôturer le ticket'],
+  fields: ['Demandeur', 'Nom de la VM', 'OS', 'CPU (vCPU)', 'RAM (Go)', 'Nombre de disques', 'Stockage total (Go)', 'Adresse IP', 'VLAN', 'Cluster / hôte'].map((label) => ({ label, value: '' })),
+}];
+const allTemplates = () => [...(S.settings?.task_templates || []), ...BUILTIN_TPL];
 const svcList = () => S.settings?.services || [];
 const svcColor = (n) => (svcList().find((s) => s.name.toLowerCase() === n.toLowerCase()) || {}).color || '#8a90a2';
 const svcChips = (names) => (names || []).map((n) => `<span class="svc" style="--c:${svcColor(n)}">${esc(n)}</span>`).join('');
@@ -404,6 +410,7 @@ function taskCard(t, { compact = false } = {}) {
     dueChip(t),
     t.repeat ? `<span class="meta" data-tip="${esc(REPEATS[t.repeat])} : la prochaine est recréée à la clôture">↻ ${esc(REPEATS[t.repeat].replace('Chaque ', '').replace('Toutes les ', ''))}</span>` : '',
     whoChip(t),
+    (t.fields || []).length ? `<span class="meta" data-tip="${esc(t.fields.map((x) => x.label + ' : ' + x.value).join('\n'))}">${ic('report')}${t.fields.length}</span>` : '',
     t.checklist.length ? `<span class="meta${clDone === t.checklist.length ? ' ok' : ''}">${ic('check')}${clDone}/${t.checklist.length}</span>` : '',
     t.status === 'waiting' && (t.waiting_for || t.follow_up)
       ? `<span class="meta wait${needsFollowUp(t) ? ' late' : ''}">${ic('hourglass')}${esc(t.waiting_for)}${t.follow_up ? `${t.waiting_for ? ' · ' : ''}relance ${fmtShort(t.follow_up)}` : ''}</span>` : '',
@@ -600,6 +607,7 @@ function openTaskForm(task = null, defaults = {}) {
     assignee: '', services: S.filter.svc ? [S.filter.svc] : [], with_people: S.filter.who && S.filter.who !== '@me' ? [S.filter.who] : [], due_time: '', repeat: '', ...defaults,
   };
   const checklist = t.checklist.map((c) => ({ ...c }));
+  const fields = (t.fields || []).map((x) => ({ ...x }));
   const withList = [...(t.with_people || [])];
   const svcSel = [...(t.services || [])];
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v.label || v}</option>`).join('');
@@ -609,7 +617,7 @@ function openTaskForm(task = null, defaults = {}) {
       ${task ? `<span class="muted small">Créée le ${fmtDateTime(task.created_at)}${task.done_at ? ` · terminée le ${fmtDateTime(task.done_at)}` : ''}</span>` : ''}
     </div>
     <form id="taskForm" class="wide">
-      ${!task && (S.settings.task_templates || []).length ? `<label>Partir d'un modèle<select id="tplPick"><option value="">— Aucun —</option>${S.settings.task_templates.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+      ${!task ? `<label>Partir d'un modèle<select id="tplPick"><option value="">— Aucun —</option>${allTemplates().map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       <label>Titre<input name="title" required maxlength="300" value="${esc(t.title)}" placeholder="Ex. : Migrer les postes du service compta"></label>
       <div class="f-row"><label>Description<textarea name="description" rows="3" placeholder="Détails, liens, numéros de ticket…">${esc(t.description)}</textarea></label></div>
       <div class="f-row">
@@ -630,6 +638,11 @@ function openTaskForm(task = null, defaults = {}) {
       <div class="f-row waiting-box" id="waitBox">
         <label>En attente de<input name="waiting_for" maxlength="200" value="${esc(t.waiting_for)}" placeholder="Ex. : retour du fournisseur, validation N+1"></label>
         <label>Relancer le<input type="date" name="follow_up" value="${esc(t.follow_up || '')}"></label>
+      </div>
+      <div class="ticket-fields">
+        <div class="checklist-head"><h4>Détails du ticket</h4><span class="muted small">CPU, RAM, IP… (champs libres)</span></div>
+        <div id="fieldRows"></div>
+        <div class="f-actions-l"><button type="button" class="btn ghost small" id="fieldAdd">+ Ajouter un champ</button><button type="button" class="btn ghost small" id="fieldCopy">Copier les détails</button></div>
       </div>
       <div class="checklist">
         <div class="checklist-head"><h4>Checklist</h4><span class="muted small" id="clCount"></span></div>
@@ -702,15 +715,35 @@ function openTaskForm(task = null, defaults = {}) {
     if (v) { checklist.push({ text: v, done: false }); e.target.value = ''; renderCl(); }
   });
 
+  const renderFields = () => {
+    $('#fieldRows').innerHTML = fields.map((x, i) => `<div class="field-row" data-i="${i}"><input data-f="label" value="${esc(x.label)}" placeholder="Champ" maxlength="60"><input data-f="value" value="${esc(x.value)}" placeholder="Valeur" maxlength="500"><button type="button" class="icon-btn" data-f-del title="Retirer ce champ">${ic('trash')}</button></div>`).join('');
+  };
+  renderFields();
+  $('#fieldRows').addEventListener('input', (e) => {
+    const row = e.target.closest('.field-row'); if (!row || !e.target.dataset.f) return;
+    fields[Number(row.dataset.i)][e.target.dataset.f] = e.target.value;
+  });
+  $('#fieldRows').addEventListener('click', (e) => {
+    const row = e.target.closest('.field-row');
+    if (row && e.target.closest('[data-f-del]')) { fields.splice(Number(row.dataset.i), 1); renderFields(); }
+  });
+  $('#fieldAdd').addEventListener('click', () => { fields.push({ label: '', value: '' }); renderFields(); $$('#fieldRows [data-f=label]').pop()?.focus(); });
+  $('#fieldCopy').addEventListener('click', () => {
+    const txt = fields.filter((x) => x.label.trim()).map((x) => `${x.label.trim()} : ${x.value.trim()}`).join('\n');
+    if (!txt) return toast('Aucun détail à copier', 'err');
+    copyText(txt, 'Détails copiés');
+  });
+
   $('#tplPick')?.addEventListener('change', (e) => {
-    const tp = S.settings.task_templates.find((x) => x.id === e.target.value);
+    const tp = allTemplates().find((x) => x.id === e.target.value);
     if (!tp) return;
     f.title.value = tp.title || tp.name;
     f.description.value = tp.description || '';
     f.priority.value = tp.priority || 'normal';
     f.tags.value = (tp.tags || []).join(', ');
     checklist.splice(0, checklist.length, ...(tp.checklist || []).map((x) => ({ text: x, done: false })));
-    renderCl();
+    fields.splice(0, fields.length, ...(tp.fields || []).map((x) => ({ ...x })));
+    renderCl(); renderFields();
   });
   $('#saveTpl').addEventListener('click', async () => {
     const title = f.title.value.trim();
@@ -719,6 +752,7 @@ function openTaskForm(task = null, defaults = {}) {
       id: `tpl-${Date.now()}`, name: title, title, description: f.description.value, priority: f.priority.value,
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.map((c) => c.text.trim()).filter(Boolean),
+      fields: fields.filter((x) => x.label.trim()),
     };
     try {
       S.settings = await api('settings', { method: 'PUT', body: { task_templates: [...(S.settings.task_templates || []), tpl] } });
@@ -750,7 +784,7 @@ function openTaskForm(task = null, defaults = {}) {
       tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean),
       checklist: checklist.filter((c) => c.text.trim()),
       waiting_for: f.waiting_for.value, follow_up: f.follow_up.value || null,
-      assignee: f.assignee.value.trim(), with_people: withList, services: svcSel, due_time: f.due_time.value || null, repeat: f.repeat.value,
+      assignee: f.assignee.value.trim(), with_people: withList, services: svcSel, fields: fields.filter((x) => x.label.trim()), due_time: f.due_time.value || null, repeat: f.repeat.value,
     };
     try {
       const fresh = [body.assignee, ...withList].filter((n) => n && !teamNames().some((x) => x.toLowerCase() === n.toLowerCase()));
@@ -1441,7 +1475,7 @@ function openReport() {
 function renderTplList() {
   const list = S.settings.task_templates || [];
   $('#tplList').innerHTML = list.length
-    ? list.map((x) => `<div class="tpl-row"><span><b>${esc(x.name)}</b><span class="muted small"> · ${plural((x.checklist || []).length, 'étape')}</span></span><button type="button" class="btn ghost small" data-tpl-del="${esc(x.id)}">Supprimer</button></div>`).join('')
+    ? list.map((x) => `<div class="tpl-row"><span><b>${esc(x.name)}</b><span class="muted small"> · ${plural((x.checklist || []).length, 'étape')}${(x.fields || []).length ? ` · ${plural(x.fields.length, 'champ')}` : ''}</span></span><button type="button" class="btn ghost small" data-tpl-del="${esc(x.id)}">Supprimer</button></div>`).join('')
     : '<p class="muted small">Aucun modèle pour l\'instant. Dans le formulaire d\'une tâche, le bouton « Enregistrer comme modèle » en crée un.</p>';
 }
 

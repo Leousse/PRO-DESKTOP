@@ -115,3 +115,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
   - **Outlook classique** installé sur le PC (lu via PowerShell, rien n'est stocké, rien n'est modifié). Ne fonctionne pas avec le « nouvel Outlook ». Les rendez-vous marqués « Privé » s'affichent comme « Privé ».
   - **Fichier .ics** exporté depuis ton calendrier (les rendez-vous récurrents ne sont pas développés).
 - **Export vers Obsidian** : bouton « Exporter vers Obsidian » (page Notes et Paramètres). Crée un dossier `Bureau` dans ton coffre avec `Notes rapides.md`, un fichier par projet (journal + tâches) et une note par jour dans `Quotidien/` (heures, tâches terminées, journal, notes), reliés par des liens `[[...]]`. Les fichiers de ce dossier sont réécrits à chaque export : écris tes propres notes ailleurs dans ton coffre.
+
+## Version 0.12.0 : modèles de tickets avec champs
+
+- **Détails du ticket** dans une tâche : champs libres nom / valeur (CPU, RAM, nombre de disques, stockage, IP, VLAN…), ajoutables et supprimables, avec un bouton « Copier les détails » pour les coller dans un ticket.
+- **Modèles** : « Enregistrer comme modèle » garde aussi les champs (et leurs valeurs par défaut). Un modèle prêt à l'emploi « Création de VM (exemple) » est fourni, avec checklist et champs.
+- Un petit indicateur sur la carte de la tâche montre le nombre de champs renseignés (détail au survol).

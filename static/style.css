@@ -790,3 +790,8 @@ textarea.report { width: 100%; font-family: var(--mono); font-size: 12.5px; line
 .ag-day > b { font-size: 12.5px; color: var(--muted); text-transform: capitalize; }
 .ag-ev { display: flex; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--border); }
 .ag-ev .mono { min-width: 92px; color: var(--muted); font-size: 12.5px; }
+
+/* ---- champs de ticket (v0.12) */
+.ticket-fields { margin: 14px 0; }
+.field-row { display: grid; grid-template-columns: 1fr 1.4fr 32px; gap: 8px; margin-bottom: 6px; }
+.ticket-fields .f-actions-l { display: flex; gap: 8px; margin-top: 8px; }
