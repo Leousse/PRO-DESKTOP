@@ -51,6 +51,7 @@
       <header class="page-head">
         <div><h1>Migrations hors siège</h1><p class="sub" id="migSub"></p></div>
         <div class="actions">
+          <button type="button" class="btn ghost" data-mig-mail>Demander les disponibilités</button>
           <button type="button" class="btn ghost" data-mig-ping><i data-icon="sync"></i>Vérifier les PC</button>
           <button type="button" class="btn ghost" data-mig-import>Importer depuis Excel</button>
           <button type="button" class="btn primary" data-mig-new><i data-icon="plus"></i>Nouvelle ligne</button>
@@ -191,6 +192,17 @@
         <div class="f-row one"><button type="button" class="btn ghost" id="agendaTest">Tester l'agenda</button><span class="muted small" id="agendaTestRes"></span></div>
         <div class="f-row one"><label>Dossier de ton coffre Obsidian<input name="obsidian_path" placeholder="C:\Users\moi\Documents\MonCoffre" autocomplete="off"></label></div>
         <div class="f-row one"><button type="button" class="btn ghost" id="obsExport">Exporter vers Obsidian maintenant</button><span class="muted small" id="obsRes"></span></div>
+        <h4>Mails et rendez-vous (Migrations)</h4>
+        <p class="hint">Les mails sont toujours créés en <b>brouillon</b> dans Outlook : tu les relis puis tu cliques sur Envoyer toi-même. Variables possibles : <code>{{prenom}}</code> <code>{{nom}}</code> <code>{{mail}}</code> <code>{{id}}</code> <code>{{pc}}</code> <code>{{modele_pc}}</code> <code>{{date}}</code> <code>{{heure}}</code> <code>{{technicien}}</code> <code>{{service}}</code> <code>{{semaine}}</code> <code>{{moi}}</code>.</p>
+        <div class="f-row"><label>Ton nom (pour {{moi}})<input name="my_name" autocomplete="off" placeholder="Prénom Nom"></label>
+          <label>Ta cheffe, en copie (Cc)<input name="mail_cc" autocomplete="off" placeholder="prenom.nom@entreprise.fr"></label></div>
+        <div class="f-row one"><label>Pièce jointe du mail de disponibilité (chemin complet, un par ligne)<textarea name="mail_attach" rows="2" placeholder="C:\Users\moi\Documents\Infos migration.pdf"></textarea></label></div>
+        <div class="f-row one"><label>Mail « disponibilités » : objet<input name="tpl_dispo_subject" autocomplete="off"></label></div>
+        <div class="f-row one"><label>Mail « disponibilités » : texte<textarea name="tpl_dispo_body" rows="7"></textarea></label></div>
+        <div class="f-row one"><label>Rendez-vous : objet<input name="tpl_rdv_subject" autocomplete="off"></label></div>
+        <div class="f-row one"><label>Rendez-vous : texte de l'invitation<textarea name="tpl_rdv_body" rows="7"></textarea></label></div>
+        <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
+          <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
         <h4>Services de la DSI</h4>
         <p class="hint">Crée tes services et place-y les personnes que tu veux (choisies parmi tes collègues ci-dessus, enregistre d'abord les nouveaux noms). Ensuite tu peux dire qu'une tâche ou un projet est « avec » tel service. Le filtre d'un service montre aussi les tâches de ses membres.</p>
         <div id="svcList" class="svc-list"></div>

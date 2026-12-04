@@ -129,3 +129,11 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Importer depuis Excel** : copier-coller des lignes (avec ou sans en-têtes).
 - **Vérifier les PC** : pastille verte/rouge selon que le poste répond.
 - Ces lignes sont retrouvées par la recherche globale (Ctrl + K). Les données restent dans la base locale (dossier `data/`, jamais envoyé sur GitHub).
+
+## Version 0.14.0 : mails de disponibilité et rendez-vous
+
+- **Colonne Service** dans les migrations : liste qui se complète avec les services déjà saisis, filtre « Tous les services », reconnue à l'import Excel (colonne « Service », en dernière position si tu colles sans en-têtes).
+- **Demander les disponibilités** (bouton en haut de la page) : tu choisis le service et la semaine parmi les 4 prochaines, tu coches les personnes (celles sans mail sont grisées, celles déjà contactées sont décochées). Un seul mail est préparé : **« À » vide, ta cheffe en Cc, les personnes en Cci**. Objet et texte sont modifiables avant création, la pièce jointe réglée dans Paramètres est ajoutée. Option : passer « Contact » à EN COURS pour les personnes cochées.
+- **Créer le rendez-vous** : bouton « RDV » sur chaque ligne (et dans la fiche). Utilise la date et l'heure de la ligne, l'adresse mail de la personne et ton modèle d'invitation. Option : passer « Contact » à PREVU.
+- **Paramètres → Mails et rendez-vous** : ton nom, l'adresse de ta cheffe, la pièce jointe, les modèles (objet et texte) et la durée et le lieu des rendez-vous. Variables : `{{prenom}} {{nom}} {{mail}} {{id}} {{pc}} {{modele_pc}} {{date}} {{heure}} {{technicien}} {{service}} {{semaine}} {{moi}}`.
+- **Rien n'est envoyé automatiquement** : le brouillon ou l'invitation s'ouvre dans Outlook classique, tu relis et tu cliques sur Envoyer. Si Outlook classique n'est pas disponible, un fichier `.eml` (mail) ou `.ics` (rendez-vous) est créé dans `data/mails/` et ouvert avec l'application par défaut (la copie cachée et la pièce jointe sont alors gérées par cette application, en dernier recours).

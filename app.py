@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -70,6 +70,22 @@ SERVER = None
 RESTART = False
 
 # =========================================================================== base de donnees
+MAIL_DEFAULTS = {
+    "mail_cc": "",            # adresse(s) en copie visible (ta cheffe)
+    "mail_attach": "",        # piece(s) jointe(s) du mail de disponibilite, un chemin par ligne
+    "my_name": "",
+    "tpl_dispo_subject": "Migration Windows 11 : vos disponibilités (semaine {{semaine}})",
+    "tpl_dispo_body": ("Bonjour,\n\nDans le cadre de la migration de vos postes vers Windows 11, je dois planifier une intervention "
+                       "sur votre poste pendant la semaine {{semaine}}.\n\nPourriez-vous me répondre en m'indiquant vos disponibilités "
+                       "sur cette période (de préférence le midi) ?\n\nLes informations à connaître avant la migration sont en pièce jointe.\n\nCordialement,\n{{moi}}"),
+    "tpl_rdv_subject": "Migration Windows 11 : {{prenom}} {{nom}} ({{pc}})",
+    "tpl_rdv_body": ("Bonjour {{prenom}},\n\nComme convenu, l'intervention de migration de votre poste {{pc}} {{modele_pc}} est planifiée le "
+                     "{{date}} à {{heure}}.\n\nMerci de laisser votre poste allumé et connecté au réseau, et d'enregistrer vos documents avant.\n\n"
+                     "Cordialement,\n{{moi}}"),
+    "rdv_minutes": "60",
+    "rdv_location": "",
+}
+
 DEFAULT_SETTINGS = {
     "weekly_target": "35",
     "daily_target": "7",
@@ -84,6 +100,7 @@ DEFAULT_SETTINGS = {
     "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement", "migrations")}),
     "setup_done": "0",
     "short_breaks_min": "10",  # 2 x 5 min de pauses courtes, ajoutees automatiquement
+    **MAIL_DEFAULTS,
 }
 
 SCHEMA = """
@@ -135,6 +152,7 @@ CREATE TABLE IF NOT EXISTS migs(
     w11 TEXT NOT NULL DEFAULT '', ou_w11 TEXT NOT NULL DEFAULT '', license TEXT NOT NULL DEFAULT '',
     m365_attrs TEXT NOT NULL DEFAULT '', m365 TEXT NOT NULL DEFAULT '', teams TEXT NOT NULL DEFAULT '',
     intune TEXT NOT NULL DEFAULT '', exchange TEXT NOT NULL DEFAULT '',
+    service TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS notes(
@@ -240,6 +258,8 @@ def init_db():
             con.execute("ALTER TABLE tasks ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")        # v0.10 : services de la DSI
         if "fields" not in have:
             con.execute("ALTER TABLE tasks ADD COLUMN fields TEXT NOT NULL DEFAULT '[]'")          # v0.12 : champs de ticket
+        if "service" not in [r[1] for r in con.execute("PRAGMA table_info(migs)")]:
+            con.execute("ALTER TABLE migs ADD COLUMN service TEXT NOT NULL DEFAULT ''")           # v0.14 : service de la personne
         if "services" not in [r[1] for r in con.execute("PRAGMA table_info(projects)")]:
             con.execute("ALTER TABLE projects ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")
         first_start = con.execute("SELECT 1 FROM settings WHERE key = 'setup_done'").fetchone() is None
@@ -282,6 +302,8 @@ def public_settings(con):
         "modules": {**{k: True for k in MODULES}, **json.loads(get_setting(con, "modules") or "{}")},
         "setup_done": get_setting(con, "setup_done") == "1",
         "short_breaks_min": int(float(get_setting(con, "short_breaks_min") or 10)),
+        **{k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in MAIL_DEFAULTS.items() if k != "rdv_minutes"},
+        "rdv_minutes": int(float(get_setting(con, "rdv_minutes") or 60)),
     }
 
 
@@ -504,6 +526,20 @@ def clean_settings(body):
         out["obsidian_path"] = text(body["obsidian_path"], 500).strip().strip('"')
     if "services" in body:
         out["services"] = json.dumps(clean_services(body["services"]), ensure_ascii=False)
+    if "mail_cc" in body:
+        out["mail_cc"] = "; ".join(clean_mail_list(body["mail_cc"], "Adresse en copie"))
+    if "mail_attach" in body:
+        lines = [x.strip().strip('"') for x in text(body["mail_attach"], 3000).splitlines()]
+        out["mail_attach"] = "\n".join(x for x in lines if x)[:3000]
+    for key, n in (("my_name", 80), ("tpl_dispo_subject", 300), ("tpl_dispo_body", 8000), ("tpl_rdv_subject", 300),
+                   ("tpl_rdv_body", 8000), ("rdv_location", 200)):
+        if key in body:
+            out[key] = text(body[key], n)
+    if "rdv_minutes" in body:
+        v = int(float(body["rdv_minutes"]))
+        if not 5 <= v <= 480:
+            raise ApiError(400, "Durée du rendez-vous entre 5 et 480 min")
+        out["rdv_minutes"] = v
     if "work_days" in body:
         wd = body["work_days"]
         if not isinstance(wd, list) or not all(isinstance(x, int) and 1 <= x <= 7 for x in wd):
@@ -814,7 +850,7 @@ def clean_project(d):
 # --------------------------------------------------------------------------- migrations hors siege
 MIG_STATES = ("", "A FAIRE", "EN COURS", "OK", "NON", "N/A", "PREVU")
 MIG_TEXT = {"firstname": 80, "lastname": 80, "mail": 200, "uid": 60, "pc": 80, "pc_model": 120, "technician": 80,
-            "ou_w11": 200, "license": 120, "m365_attrs": 300, "note": 3000}
+            "ou_w11": 200, "license": 120, "m365_attrs": 300, "service": 80, "note": 3000}
 MIG_STATE_COLS = ("compat", "trend", "contact", "relance", "backup", "backup_manual", "w11", "m365", "teams", "intune", "exchange")
 MIG_COLS = tuple(MIG_TEXT) + MIG_STATE_COLS + ("interv_date", "interv_time")
 
@@ -839,6 +875,188 @@ def clean_mig(d):
 def row_to_mig(r):
     return {k: r[k] for k in ("id", "created_at") + MIG_COLS}
 
+
+
+# --------------------------------------------------------------------------- mails et rendez-vous (brouillons Outlook)
+MAIL_RE = re.compile(r"^[^@\s;,<>\"]+@[^@\s;,<>\"]+\.[^@\s;,<>\"]+$")
+
+
+def clean_mail_list(raw, label):
+    items = raw if isinstance(raw, list) else re.split(r"[;,\s]+", text(raw, 2000))
+    out = []
+    for a in items:
+        a = text(a, 200).strip()
+        if not a:
+            continue
+        if not MAIL_RE.match(a):
+            raise ApiError(400, f"{label} invalide : {a}")
+        if a.lower() not in [x.lower() for x in out]:
+            out.append(a)
+    return out
+
+
+_PS_MAIL = r"""
+$ErrorActionPreference = 'Stop'
+$d = Get-Content -Raw -Encoding UTF8 -LiteralPath $env:BUREAU_JOB_FILE | ConvertFrom-Json
+try { $ol = New-Object -ComObject Outlook.Application } catch { [Console]::Error.WriteLine('COM : Outlook classique introuvable'); exit 3 }
+if ($d.kind -eq 'mail') {
+  $m = $ol.CreateItem(0)
+  if ($d.to) { $m.To = (@($d.to) -join ';') }
+  if ($d.cc) { $m.CC = (@($d.cc) -join ';') }
+  if ($d.bcc) { $m.BCC = (@($d.bcc) -join ';') }
+  $m.Subject = [string]$d.subject
+  $m.Body = [string]$d.body
+  foreach ($a in @($d.attach)) { if ($a) { [void]$m.Attachments.Add([string]$a) } }
+} else {
+  $m = $ol.CreateItem(1)
+  $m.MeetingStatus = 1
+  $m.Subject = [string]$d.subject
+  $m.Body = [string]$d.body
+  $m.Location = [string]$d.location
+  $m.Start = [datetime]::ParseExact([string]$d.start, 'yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+  $m.Duration = [int]$d.minutes
+  foreach ($r in @($d.to)) { if ($r) { $x = $m.Recipients.Add([string]$r); $x.Type = 1 } }
+  [void]$m.Recipients.ResolveAll()
+}
+$m.Save()
+$m.Display()
+Write-Output 'ok'
+"""
+
+
+def _outlook_job(job):
+    """Cree le brouillon / l'invitation dans Outlook classique (jamais envoye). Leve ApiError(code 'nocom') si indisponible."""
+    if os.name != "nt":
+        raise LookupError("Outlook classique : Windows uniquement")
+    MAIL_DIR = DB_PATH.parent / "mails"
+    MAIL_DIR.mkdir(parents=True, exist_ok=True)
+    f = MAIL_DIR / f"_job-{os.getpid()}-{int(time.time() * 1000)}.json"
+    f.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    enc = __import__("base64").b64encode(_PS_MAIL.encode("utf-16-le")).decode()
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                           env={**os.environ, "BUREAU_JOB_FILE": str(f)},
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise LookupError(str(e))
+    finally:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    if r.returncode != 0:
+        raise LookupError((r.stderr or "erreur inconnue").strip().splitlines()[0][:200] if (r.stderr or "").strip() else "erreur inconnue")
+
+
+def _write_eml(job, attach):
+    from email.message import EmailMessage
+    import mimetypes
+    msg = EmailMessage()
+    if job["to"]:
+        msg["To"] = ", ".join(job["to"])
+    if job["cc"]:
+        msg["Cc"] = ", ".join(job["cc"])
+    if job["bcc"]:
+        msg["Bcc"] = ", ".join(job["bcc"])
+    msg["Subject"] = job["subject"]
+    msg["X-Unsent"] = "1"
+    msg.set_content(job["body"])
+    for a in attach:
+        ctype = mimetypes.guess_type(a)[0] or "application/octet-stream"
+        main, sub_ = ctype.split("/", 1)
+        msg.add_attachment(Path(a).read_bytes(), maintype=main, subtype=sub_, filename=Path(a).name)
+    d = DB_PATH.parent / "mails"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"brouillon-{datetime.now():%Y%m%d-%H%M%S-%f}.eml"
+    path.write_bytes(bytes(msg))
+    return path
+
+
+def _ics_escape(v):
+    return v.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "").replace("\n", "\\n")
+
+
+def _write_ics(job):
+    start = datetime.strptime(job["start"], "%Y-%m-%d %H:%M")
+    end = start + timedelta(minutes=job["minutes"])
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Bureau//FR", "METHOD:REQUEST", "BEGIN:VEVENT",
+             f"UID:bureau-{int(time.time() * 1000)}@local", f"DTSTAMP:{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}",
+             f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{end:%Y%m%dT%H%M%S}",
+             f"SUMMARY:{_ics_escape(job['subject'])}", f"DESCRIPTION:{_ics_escape(job['body'])}"]
+    if job["location"]:
+        lines.append(f"LOCATION:{_ics_escape(job['location'])}")
+    lines += [f"ATTENDEE;RSVP=TRUE:mailto:{a}" for a in job["to"]]
+    lines += ["END:VEVENT", "END:VCALENDAR"]
+    d = DB_PATH.parent / "mails"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"rdv-{datetime.now():%Y%m%d-%H%M%S-%f}.ics"
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
+    return path
+
+
+def _open_file(path):
+    if os.name == "nt":
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def make_draft(body):
+    """Brouillon de mail (jamais envoye). Les pieces jointes viennent des reglages, pas de la requete."""
+    to = clean_mail_list(body.get("to") or [], "Destinataire")
+    cc = clean_mail_list(body.get("cc") or [], "Copie")
+    bcc = clean_mail_list(body.get("bcc") or [], "Copie cachée")
+    if not (to or bcc):
+        raise ApiError(400, "Aucun destinataire")
+    if len(to) + len(cc) + len(bcc) > 300:
+        raise ApiError(400, "300 destinataires maximum")
+    subject, mbody = text(body.get("subject"), 300).strip(), text(body.get("body"), 20000)
+    if not subject:
+        raise ApiError(400, "L'objet du mail est vide")
+    attach = []
+    if body.get("attach"):
+        with tx() as con:
+            raw = get_setting(con, "mail_attach") or ""
+        for pth in [x.strip() for x in raw.splitlines() if x.strip()]:
+            if not Path(pth).is_file():
+                raise ApiError(400, f"Pièce jointe introuvable : {pth}. Vérifie le chemin dans Paramètres.")
+            attach.append(pth)
+    job = {"kind": "mail", "to": to, "cc": cc, "bcc": bcc, "subject": subject, "body": mbody, "attach": attach}
+    try:
+        _outlook_job(job)
+        return {"method": "outlook", "recipients": len(to) + len(cc) + len(bcc), "attachments": len(attach)}
+    except LookupError as e:
+        path = _write_eml(job, attach)
+        opened = _open_file(path)
+        return {"method": "eml", "path": str(path), "opened": opened, "reason": str(e), "recipients": len(to) + len(cc) + len(bcc), "attachments": len(attach)}
+
+
+def make_meeting(body):
+    to = clean_mail_list(body.get("to") or [], "Participant")
+    if not to:
+        raise ApiError(400, "Cette ligne n'a pas d'adresse mail")
+    d, t = parse_date(body.get("date"), "Date"), body.get("time")
+    if not (isinstance(t, str) and TIME_RE.match(t)):
+        raise ApiError(400, "Heure invalide")
+    minutes = int(float(body.get("minutes") or 60))
+    if not 5 <= minutes <= 480:
+        raise ApiError(400, "Durée invalide")
+    subject = text(body.get("subject"), 300).strip()
+    if not subject:
+        raise ApiError(400, "L'objet du rendez-vous est vide")
+    job = {"kind": "meeting", "to": to, "subject": subject, "body": text(body.get("body"), 20000),
+           "location": text(body.get("location"), 200), "start": f"{d} {t}", "minutes": minutes}
+    try:
+        _outlook_job(job)
+        return {"method": "outlook"}
+    except LookupError as e:
+        path = _write_ics(job)
+        opened = _open_file(path)
+        return {"method": "ics", "path": str(path), "opened": opened, "reason": str(e)}
 
 
 # --------------------------------------------------------------------------- agenda (Outlook local ou fichier .ics)
@@ -2138,6 +2356,25 @@ class Handler(BaseHTTPRequestHandler):
                                 [m[c] for c in MIG_COLS] + [old["id"]])
                     res = row_to_mig(con.execute("SELECT * FROM migs WHERE id = ?", (old["id"],)).fetchone())
                 return self._json(200, res)
+
+            case ("POST", ["migs", "bulk"]):
+                ids = [to_id(x) for x in (body.get("ids") or [])][:500]
+                field = body.get("field")
+                if field not in MIG_STATE_COLS:
+                    raise ApiError(400, "Colonne invalide")
+                val = text(body.get("value"), 20).upper()
+                if val not in MIG_STATES:
+                    raise ApiError(400, f"État invalide : {val}")
+                with tx() as con:
+                    for i in ids:
+                        con.execute(f"UPDATE migs SET {field} = ? WHERE id = ?", (val, i))
+                return self._json(200, {"updated": len(ids)})
+
+            case ("POST", ["mail", "draft"]):
+                return self._json(200, make_draft(body))
+
+            case ("POST", ["mail", "meeting"]):
+                return self._json(200, make_meeting(body))
 
             case ("DELETE", ["migs", mid]):
                 with tx() as con:

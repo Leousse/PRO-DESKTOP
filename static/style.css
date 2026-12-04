@@ -820,3 +820,11 @@ select.st.st-na { color: var(--muted); background: var(--surface-3); font-style:
 .mig-prog { font-weight: 700; }
 .mig-steps { grid-template-columns: repeat(3, 1fr); }
 #migPaste { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+
+/* v0.14 : mails de disponibilité et rendez-vous */
+.mail-who { max-height: 190px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; margin: 4px 0 12px; display: flex; flex-direction: column; gap: 4px; }
+#mailForm label.check, #rdvForm label.check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; font-size: 13px; text-align: left; cursor: pointer; margin: 4px 0; }
+#mailForm label.check input, #rdvForm label.check input { width: auto; flex: none; margin: 0; }
+#mailForm label.check.off { opacity: .55; cursor: default; }
+#mailForm > p.muted, #mailForm > p.hint { margin: 8px 0; }
+#mailForm textarea, #rdvForm textarea { margin-bottom: 6px; }

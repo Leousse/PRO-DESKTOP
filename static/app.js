@@ -1490,6 +1490,7 @@ function renderSettings() {
   f.agenda_source.value = s.agenda_source || 'off';
   f.ics_path.value = s.ics_path || '';
   f.obsidian_path.value = s.obsidian_path || '';
+  MAIL_KEYS.forEach((k) => { if (f[k]) f[k].value = s[k] ?? ''; });
   S.svcDraft = JSON.parse(JSON.stringify(s.services || []));
   renderSvcList();
   renderTplList();
@@ -2028,6 +2029,9 @@ function bindAv() {
     if (ev.target.closest('[data-mig-new]')) return openMigForm();
     if (ev.target.closest('[data-mig-import]')) return openMigImport();
     if (ev.target.closest('[data-mig-ping]')) return migPing(ev.target.closest('[data-mig-ping]'));
+    if (ev.target.closest('[data-mig-mail]')) return openMigMail();
+    const mr = ev.target.closest('[data-mig-rdv]');
+    if (mr) return openMigRdv((S.migs || []).find((x) => String(x.id) === mr.dataset.migRdv));
     const me = ev.target.closest('[data-mig-edit]');
     if (me) return openMigForm((S.migs || []).find((x) => String(x.id) === me.dataset.migEdit));
     if (ev.target.closest('[data-agenda-refresh]')) return loadAgenda({ force: true });
@@ -2130,7 +2134,7 @@ const migStClass = (v) => 'st-' + (v ? v.toLowerCase().replace('/', '').replace(
 const migName = (m) => `${m.firstname} ${m.lastname}`.trim() || m.pc;
 const migProgress = (m) => MIG_STEPS.filter(([k]) => m[k] === 'OK' || m[k] === 'N/A').length;
 const in7 = () => iso(addDays(new Date(), 7));
-S.migF = { q: '', tech: '', view: '' };
+S.migF = { q: '', tech: '', view: '', service: '' };
 async function loadMigs() {
   try { S.migs = await api('migs'); } catch (e) { fail(e); }
   if (S.page === 'migrations') renderMigs();
@@ -2142,10 +2146,11 @@ function migsFiltered() {
   const { q, tech, view } = S.migF, needle = normS(q), soon = in7();
   return (S.migs || []).filter((m) => {
     if (tech && m.technician !== tech) return false;
+    if (S.migF.service && m.service !== S.migF.service) return false;
     if (view === 'open' && migProgress(m) === MIG_STEPS.length) return false;
     if (view === 'soon' && !(m.interv_date && m.interv_date >= todayISO() && m.interv_date <= soon)) return false;
     if (view === 'follow' && m.relance !== 'A FAIRE' && m.contact !== 'A FAIRE') return false;
-    if (needle && !normS(`${m.firstname} ${m.lastname} ${m.pc} ${m.mail} ${m.uid} ${m.technician} ${m.pc_model}`).includes(needle)) return false;
+    if (needle && !normS(`${m.firstname} ${m.lastname} ${m.pc} ${m.mail} ${m.uid} ${m.technician} ${m.pc_model} ${m.service}`).includes(needle)) return false;
     return true;
   });
 }
@@ -2160,27 +2165,30 @@ function renderMigs() {
     .map(([l, v]) => `<div class="mig-stat"><b>${v}</b><span>${l}</span></div>`).join('');
   const hadFocus = document.activeElement?.matches?.('[data-mig-f=q]');
   $('#migFilters').innerHTML = `<input type="search" data-mig-f="q" placeholder="Rechercher (nom, PC, mail, ID…)" value="${esc(S.migF.q)}">
+    <select data-mig-f="service"><option value="">Tous les services</option>${migServices().map((t) => `<option${S.migF.service === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <select data-mig-f="tech"><option value="">Tous les techniciens</option>${techs.map((t) => `<option${S.migF.tech === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <select data-mig-f="view">${[['', 'Toutes les lignes'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   if (hadFocus) { const n = $('[data-mig-f=q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   if (!all.length) { $('#migTable').innerHTML = '<div class="empty-mini">Aucune migration pour l\'instant. Clique sur « Nouvelle ligne » ou « Importer depuis Excel ».</div>'; return; }
-  $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th></tr></thead>
+  $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>Service</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th><th></th></tr></thead>
     <tbody>${rows.map((m) => `<tr>
       <td><button type="button" class="link-btn" data-mig-edit="${m.id}">${esc(migName(m))}</button></td>
+      <td>${esc(m.service)}</td>
       <td class="mono">${pingDot(m.pc)}${esc(m.pc)}</td>
       <td>${m.interv_date ? `${esc(fmtDay(parseISO(m.interv_date), { day: '2-digit', month: '2-digit' }))}${m.interv_time ? ' ' + esc(m.interv_time) : ''}` : '<span class="muted">—</span>'}</td>
       <td>${esc(m.technician)}</td>
       ${MIG_FOLLOW.concat(MIG_STEPS).map(([k]) => `<td>${migSelect(m, k)}</td>`).join('')}
-      <td><span class="mig-prog">${migProgress(m)}/${MIG_STEPS.length}</span></td></tr>`).join('') || `<tr><td colspan="${MIG_FOLLOW.length + MIG_STEPS.length + 5}" class="muted">Aucun résultat avec ces filtres.</td></tr>`}</tbody></table>`;
+      <td><span class="mig-prog">${migProgress(m)}/${MIG_STEPS.length}</span></td>
+      <td><button type="button" class="btn ghost small" data-mig-rdv="${m.id}" title="Créer le rendez-vous Outlook">${ic('calendar')}RDV</button></td></tr>`).join('') || `<tr><td colspan="${MIG_FOLLOW.length + MIG_STEPS.length + 7}" class="muted">Aucun résultat avec ces filtres.</td></tr>`}</tbody></table>`;
 }
 function openMigForm(m) {
-  const v = m || { firstname: '', lastname: '', mail: '', uid: '', pc: '', pc_model: '', technician: '', ou_w11: '', license: '', m365_attrs: '', note: '', interv_date: '', interv_time: '' };
+  const v = m || { firstname: '', lastname: '', mail: '', uid: '', pc: '', pc_model: '', technician: '', ou_w11: '', license: '', m365_attrs: '', note: '', interv_date: '', interv_time: '', service: '' };
   const inp = (k, l) => `<label>${l}<input name="${k}" value="${esc(v[k] || '')}" autocomplete="off"></label>`;
   const sel = (k, l) => `<label>${l}<select name="${k}">${MIG_STATES.map((s) => `<option value="${s}"${(v[k] || '') === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select></label>`;
   openModal(`<div class="modal-head"><h2>${m ? 'Modifier la migration' : 'Nouvelle migration'}</h2></div>
     <form id="migForm">
       <div class="f-row">${inp('firstname', 'Prénom')}${inp('lastname', 'Nom')}</div>
-      <div class="f-row">${inp('mail', 'Mail')}${inp('uid', 'ID')}</div>
+      <div class="f-row">${inp('mail', 'Mail')}${inp('uid', 'ID')}<label>Service<input name="service" list="migSvcList" value="${esc(v.service || '')}" autocomplete="off"><datalist id="migSvcList">${migServices(true).map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
       <div class="f-row">${inp('pc', 'PC')}${inp('pc_model', 'Modèle du PC')}</div>
       <div class="f-row">${inp('technician', 'Technicien')}<label>Date d'intervention<input type="date" name="interv_date" value="${esc(v.interv_date || '')}"></label><label>Heure<input type="time" name="interv_time" value="${esc(v.interv_time || '')}"></label></div>
       <h4>Suivi</h4>
@@ -2190,9 +2198,10 @@ function openMigForm(m) {
       <div class="f-row">${inp('ou_w11', 'OU Win 11')}${inp('license', 'Licence')}${inp('m365_attrs', 'Attributs M365')}</div>
       <div class="f-row one"><label>Note<textarea name="note" rows="3">${esc(v.note || '')}</textarea></label></div>
       <div class="f-actions split"><div>${m ? `<button type="button" class="btn danger" id="migDel">${ic('trash')}Supprimer</button>` : ''}</div>
-        <div class="f-actions-r"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Enregistrer</button></div></div>
+        <div class="f-actions-r">${m ? `<button type="button" class="btn ghost" id="migRdvBtn">${ic('calendar')}Créer le rendez-vous</button>` : ''}<button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Enregistrer</button></div></div>
     </form>`);
   $('#migForm [name=firstname]').focus();
+  $('#migRdvBtn')?.addEventListener('click', () => openMigRdv(m));
   $('#migDel')?.addEventListener('click', async (e) => {
     if (!armed(e.currentTarget, 'Confirmer la suppression')) return;
     try { await api(`migs/${m.id}`, { method: 'DELETE' }); closeModal(); await loadMigs(); } catch (er) { fail(er); }
@@ -2206,8 +2215,8 @@ function openMigForm(m) {
     } catch (er) { fail(er); }
   });
 }
-const MIG_ORDER = ['firstname', 'lastname', 'mail', 'uid', 'pc', 'pc_model', 'compat', 'trend', 'contact', 'relance', 'interv_date', 'interv_time', 'technician', 'backup', 'backup_manual', 'w11', 'ou_w11', 'license', 'm365_attrs', 'm365', 'teams', 'intune', 'exchange'];
-const MIG_ALIAS = { prenom: 'firstname', nom: 'lastname', mail: 'mail', id: 'uid', pc: 'pc', modelepc: 'pc_model', compatible: 'compat', supptrendmicro: 'trend', contact: 'contact', relance: 'relance', datedintervention: 'interv_date', heuredintervention: 'interv_time', technicien: 'technician', sauvegarde: 'backup', sauvegardemanuel: 'backup_manual', windows11: 'w11', ouwin11: 'ou_w11', licence: 'license', atrtibutsm365: 'm365_attrs', attributsm365: 'm365_attrs', '365': 'm365', teams: 'teams', intune: 'intune', exchange: 'exchange' };
+const MIG_ORDER = ['firstname', 'lastname', 'mail', 'uid', 'pc', 'pc_model', 'compat', 'trend', 'contact', 'relance', 'interv_date', 'interv_time', 'technician', 'backup', 'backup_manual', 'w11', 'ou_w11', 'license', 'm365_attrs', 'm365', 'teams', 'intune', 'exchange', 'service'];
+const MIG_ALIAS = { prenom: 'firstname', nom: 'lastname', mail: 'mail', id: 'uid', pc: 'pc', modelepc: 'pc_model', compatible: 'compat', supptrendmicro: 'trend', contact: 'contact', relance: 'relance', datedintervention: 'interv_date', heuredintervention: 'interv_time', technicien: 'technician', sauvegarde: 'backup', sauvegardemanuel: 'backup_manual', windows11: 'w11', ouwin11: 'ou_w11', licence: 'license', atrtibutsm365: 'm365_attrs', attributsm365: 'm365_attrs', '365': 'm365', teams: 'teams', intune: 'intune', exchange: 'exchange', service: 'service', services: 'service' };
 function parseMigPaste(txt) {
   const key = (s) => normS(s);
   const lines = txt.split(/\r?\n/).filter((l) => l.trim());
@@ -2239,7 +2248,7 @@ function parseMigPaste(txt) {
 }
 function openMigImport() {
   openModal(`<div class="modal-head"><h2>Importer depuis Excel</h2></div>
-    <form id="migImp"><p class="hint">Dans Excel, sélectionne tes lignes (avec la ligne d'en-têtes si tu veux), copie (Ctrl+C) puis colle ici (Ctrl+V). Sans en-têtes, l'ordre des colonnes doit être : Prénom, Nom, Mail, ID, PC, Modèle PC, Compatible, Supp Trend Micro, Contact, Relance, Date d'intervention, Heure d'intervention, Technicien, Sauvegarde, Sauvegarde (manuel), Windows 11, OU Win 11, Licence, Attributs M365, 365, Teams, Intune, Exchange.</p>
+    <form id="migImp"><p class="hint">Dans Excel, sélectionne tes lignes (avec la ligne d'en-têtes si tu veux), copie (Ctrl+C) puis colle ici (Ctrl+V). Sans en-têtes, l'ordre des colonnes doit être : Prénom, Nom, Mail, ID, PC, Modèle PC, Compatible, Supp Trend Micro, Contact, Relance, Date d'intervention, Heure d'intervention, Technicien, Sauvegarde, Sauvegarde (manuel), Windows 11, OU Win 11, Licence, Attributs M365, 365, Teams, Intune, Exchange, Service (en dernier).</p>
       <textarea id="migPaste" rows="8" placeholder="Colle ici…"></textarea>
       <p class="muted small" id="migPreview"></p>
       <div class="f-actions"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Importer</button></div></form>`);
@@ -2285,6 +2294,120 @@ document.addEventListener('input', (ev) => {
   if (!f) return;
   S.migF.q = f.value; renderMigs();
 });
+
+/* ---------- Mails et rendez-vous (brouillons Outlook, jamais envoyés) */
+const MAIL_KEYS = ['my_name', 'mail_cc', 'mail_attach', 'tpl_dispo_subject', 'tpl_dispo_body', 'tpl_rdv_subject', 'tpl_rdv_body', 'rdv_minutes', 'rdv_location'];
+const MAIL_RE = /^[^@\s;,<>"]+@[^@\s;,<>"]+\.[^@\s;,<>"]+$/;
+const tplFill = (str, vars) => String(str || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (all, k) => (k in vars ? vars[k] : all)).replace(/[ \t]{2,}/g, ' ').replace(/ +([.,])/g, '$1').replace(/[ \t]+\n/g, '\n');
+function migServices(withSettings) {
+  const set = new Set((S.migs || []).map((m) => m.service).filter(Boolean));
+  if (withSettings) (S.settings?.services || []).forEach((x) => set.add(x.name));
+  return [...set].sort((a, b) => a.localeCompare(b, 'fr'));
+}
+function weekOptions() {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const dow = (t.getDay() + 6) % 7;
+  const thisMon = addDays(t, -dow);
+  const first = dow > 2 ? addDays(thisMon, 7) : thisMon;   // à partir de jeudi, la semaine en cours est trop tard
+  return [0, 1, 2, 3].map((i) => {
+    const a = addDays(first, 7 * i), b = addDays(a, 4);
+    const mo = (d) => d.toLocaleDateString('fr-FR', { month: 'long' });
+    const label = a.getMonth() === b.getMonth() ? `du ${a.getDate()} au ${b.getDate()} ${mo(b)}` : `du ${a.getDate()} ${mo(a)} au ${b.getDate()} ${mo(b)}`;
+    const rel = Math.round((a - thisMon) / 604800000);
+    return { value: iso(a), label, tag: rel === 0 ? ' (cette semaine)' : rel === 1 ? ' (semaine prochaine)' : '' };
+  });
+}
+const frHour = (t) => (t || '').replace(':', 'h');
+function mailResult(r, what) {
+  if (r.method === 'outlook') toast(`${what} ouvert dans Outlook : relis-le puis envoie-le.`, 'ok');
+  else if (r.opened) toast(`Outlook classique indisponible : ${what} ouvert depuis un fichier (${r.path.split(/[\\/]/).pop()}).`, 'ok');
+  else toast(`Fichier créé : ${r.path} (ouvre-le avec Outlook).`, 'ok');
+}
+function openMigMail() {
+  const all = S.migs || [], svcs = migServices();
+  if (!all.length) return toast('Ajoute d\'abord des personnes dans le tableau', 'err');
+  const weeks = weekOptions(), s = S.settings || {};
+  const startSvc = S.migF.service || svcs[0] || '';
+  const attach = (s.mail_attach || '').split('\n').filter(Boolean);
+  openModal(`<div class="modal-head"><h2>Demander les disponibilités</h2></div>
+    <form id="mailForm">
+      <p class="hint">Un seul mail : personne dans « À », ta cheffe en Cc, et toutes les personnes cochées en Cci (elles ne se voient pas et ne peuvent pas répondre à tous). Il est créé en brouillon : rien ne part tant que tu n'as pas cliqué sur Envoyer dans Outlook.</p>
+      <div class="f-row"><label>Service<select name="service">${svcs.map((x) => `<option${x === startSvc ? ' selected' : ''}>${esc(x)}</option>`).join('')}<option value="">Toutes les personnes (sans filtre)</option></select></label>
+        <label>Semaine<select name="week">${weeks.map((w) => `<option value="${w.value}" data-label="${esc(w.label)}">Semaine ${esc(w.label)}${w.tag}</option>`).join('')}</select></label></div>
+      <div id="mailWho" class="mail-who"></div>
+      <div class="f-row one"><label>Cc (ta cheffe)<input name="cc" value="${esc(s.mail_cc || '')}" placeholder="prenom.nom@entreprise.fr" autocomplete="off"></label></div>
+      <div class="f-row one"><label>Objet<input name="subject" autocomplete="off"></label></div>
+      <div class="f-row one"><label>Texte<textarea name="body" rows="9"></textarea></label></div>
+      ${attach.length ? `<label class="check"><input type="checkbox" name="attach" checked> Joindre : ${esc(attach.map((x) => x.split(/[\\/]/).pop()).join(', '))}</label>`
+        : '<p class="muted small">Aucune pièce jointe réglée (Paramètres, « Mails et rendez-vous »).</p>'}
+      <label class="check"><input type="checkbox" name="mark" checked> Passer « Contact » à EN COURS pour les personnes cochées</label>
+      <div class="f-actions"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary" id="mailGo">Créer le brouillon dans Outlook</button></div>
+    </form>`);
+  const f = $('#mailForm');
+  let dirty = false;
+  const people = () => all.filter((m) => !f.service.value || m.service === f.service.value);
+  const vars = () => ({ semaine: f.week.selectedOptions[0].dataset.label, service: f.service.value || 'DSI', moi: s.my_name || '' });
+  const fillText = () => {
+    if (dirty) return;
+    f.subject.value = tplFill(s.tpl_dispo_subject, vars());
+    f.body.value = tplFill(s.tpl_dispo_body, vars());
+  };
+  const drawWho = () => {
+    const list = people();
+    $('#mailWho').innerHTML = list.length ? list.map((m) => {
+      const ok = MAIL_RE.test(m.mail || ''), fresh = !m.contact || m.contact === 'A FAIRE';
+      return `<label class="check${ok ? '' : ' off'}"><input type="checkbox" data-who="${m.id}"${ok && fresh ? ' checked' : ''}${ok ? '' : ' disabled'}> ${esc(migName(m))} <span class="muted small">${ok ? esc(m.mail) : 'pas d\'adresse mail'}${ok && !fresh ? ` · déjà « ${esc(m.contact)} »` : ''}</span></label>`;
+    }).join('') : '<p class="muted small">Personne dans ce service.</p>';
+    count();
+  };
+  const checked = () => $$('#mailWho [data-who]:checked').map((i) => all.find((m) => String(m.id) === i.dataset.who));
+  const count = () => { const n = checked().length; $('#mailGo').disabled = !n; $('#mailGo').textContent = n ? `Créer le brouillon (${plural(n, 'personne')} en Cci)` : 'Aucune personne cochée'; };
+  f.service.addEventListener('change', () => { drawWho(); fillText(); });
+  f.week.addEventListener('change', fillText);
+  [f.subject, f.body].forEach((el) => el.addEventListener('input', () => { dirty = true; }));
+  $('#mailWho').addEventListener('change', count);
+  drawWho(); fillText();
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const who = checked();
+    if (!who.length) return;
+    const ccList = f.cc.value.split(/[;,\s]+/).filter(Boolean);
+    if (ccList.some((x) => !MAIL_RE.test(x))) return toast('Adresse de la cheffe invalide', 'err');
+    const btn = $('#mailGo'); btn.disabled = true;
+    try {
+      if (f.cc.value.trim() !== (s.mail_cc || '').trim()) S.settings = await api('settings', { method: 'PUT', body: { mail_cc: f.cc.value } });
+      const r = await api('mail/draft', { method: 'POST', body: { to: [], cc: ccList, bcc: who.map((m) => m.mail), subject: f.subject.value, body: f.body.value, attach: !!f.attach?.checked } });
+      if (f.mark.checked) await api('migs/bulk', { method: 'POST', body: { ids: who.map((m) => m.id), field: 'contact', value: 'EN COURS' } });
+      closeModal(); mailResult(r, 'Brouillon'); await loadMigs();
+    } catch (e) { btn.disabled = false; fail(e); }
+  });
+}
+function openMigRdv(m) {
+  if (!m) return;
+  if (!m.interv_date || !m.interv_time) { toast('Renseigne d\'abord la date et l\'heure d\'intervention de cette ligne', 'err'); return openMigForm(m); }
+  if (!MAIL_RE.test(m.mail || '')) { toast('Cette ligne n\'a pas d\'adresse mail valide', 'err'); return openMigForm(m); }
+  const s = S.settings || {};
+  const vars = { prenom: m.firstname, nom: m.lastname, mail: m.mail, id: m.uid, pc: m.pc, modele_pc: m.pc_model, technicien: m.technician, service: m.service,
+    date: fmtDay(parseISO(m.interv_date), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), heure: frHour(m.interv_time), moi: s.my_name || '' };
+  openModal(`<div class="modal-head"><h2>Créer le rendez-vous</h2></div>
+    <form id="rdvForm">
+      <p class="hint">${esc(migName(m))} · ${esc(vars.date)} à ${esc(vars.heure)}. L'invitation s'ouvre dans Outlook : relis-la puis clique sur Envoyer.</p>
+      <div class="f-row one"><label>Objet<input name="subject" value="${esc(tplFill(s.tpl_rdv_subject, vars))}" autocomplete="off"></label></div>
+      <div class="f-row"><label>Lieu<input name="location" value="${esc(s.rdv_location || '')}" autocomplete="off"></label><label>Durée (min)<input type="number" name="minutes" min="5" max="480" step="5" value="${esc(s.rdv_minutes || 60)}"></label></div>
+      <div class="f-row one"><label>Texte de l'invitation<textarea name="body" rows="9">${esc(tplFill(s.tpl_rdv_body, vars))}</textarea></label></div>
+      <label class="check"><input type="checkbox" name="mark" checked> Passer « Contact » à PREVU</label>
+      <div class="f-actions"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary" id="rdvGo">Créer l'invitation dans Outlook</button></div>
+    </form>`);
+  $('#rdvForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, btn = $('#rdvGo'); btn.disabled = true;
+    try {
+      const r = await api('mail/meeting', { method: 'POST', body: { to: [m.mail], subject: f.subject.value, body: f.body.value, location: f.location.value, minutes: Number(f.minutes.value), date: m.interv_date, time: m.interv_time } });
+      if (f.mark.checked) await api('migs/bulk', { method: 'POST', body: { ids: [m.id], field: 'contact', value: 'PREVU' } });
+      closeModal(); mailResult(r, 'Rendez-vous'); await loadMigs();
+    } catch (e) { btn.disabled = false; fail(e); }
+  });
+}
 
 /* ================================================================ Notes rapides */
 async function loadNotes() {
@@ -2637,6 +2760,7 @@ function bind() {
         colleagues: f.colleagues.value.split('\n'),
         services: S.svcDraft.filter((x) => x.name.trim()),
         agenda_source: f.agenda_source.value, ics_path: f.ics_path.value, obsidian_path: f.obsidian_path.value,
+        ...Object.fromEntries(MAIL_KEYS.map((k) => [k, f[k].value])),
       } });
       S.agendaAt = 0;
       toast('Paramètres enregistrés', 'ok');
