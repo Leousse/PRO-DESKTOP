@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -81,7 +81,7 @@ DEFAULT_SETTINGS = {
     "ics_path": "",
     "obsidian_path": "",
     "task_templates": "[]",
-    "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement")}),
+    "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement", "migrations")}),
     "setup_done": "0",
     "short_breaks_min": "10",  # 2 x 5 min de pauses courtes, ajoutees automatiquement
 }
@@ -124,6 +124,19 @@ CREATE TABLE IF NOT EXISTS project_log(
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_log_project ON project_log(project_id);
+CREATE TABLE IF NOT EXISTS migs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    firstname TEXT NOT NULL DEFAULT '', lastname TEXT NOT NULL DEFAULT '', mail TEXT NOT NULL DEFAULT '',
+    uid TEXT NOT NULL DEFAULT '', pc TEXT NOT NULL DEFAULT '', pc_model TEXT NOT NULL DEFAULT '',
+    compat TEXT NOT NULL DEFAULT '', trend TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '', relance TEXT NOT NULL DEFAULT '',
+    interv_date TEXT, interv_time TEXT, technician TEXT NOT NULL DEFAULT '',
+    backup TEXT NOT NULL DEFAULT '', backup_manual TEXT NOT NULL DEFAULT '',
+    w11 TEXT NOT NULL DEFAULT '', ou_w11 TEXT NOT NULL DEFAULT '', license TEXT NOT NULL DEFAULT '',
+    m365_attrs TEXT NOT NULL DEFAULT '', m365 TEXT NOT NULL DEFAULT '', teams TEXT NOT NULL DEFAULT '',
+    intune TEXT NOT NULL DEFAULT '', exchange TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes(
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     text        TEXT NOT NULL,
@@ -168,7 +181,7 @@ TYPES = {
 # Types qui, sans horaires, comptent comme une journee complete (objectif journalier)
 CREDITED = {"ecole", "conge", "ferie", "rtt", "formation", "maladie"}
 TASK_STATUSES = ("todo", "doing", "waiting", "done")
-MODULES = ("heures", "taches", "projets", "avancement")
+MODULES = ("heures", "taches", "projets", "avancement", "migrations")
 PRIORITIES = ("low", "normal", "high", "urgent")
 REPEATS = ("", "weekdays", "weekly", "biweekly", "monthly")
 PROJECT_STATUSES = ("active", "paused", "done")
@@ -798,6 +811,36 @@ def clean_project(d):
     }
 
 
+# --------------------------------------------------------------------------- migrations hors siege
+MIG_STATES = ("", "A FAIRE", "EN COURS", "OK", "NON", "N/A", "PREVU")
+MIG_TEXT = {"firstname": 80, "lastname": 80, "mail": 200, "uid": 60, "pc": 80, "pc_model": 120, "technician": 80,
+            "ou_w11": 200, "license": 120, "m365_attrs": 300, "note": 3000}
+MIG_STATE_COLS = ("compat", "trend", "contact", "relance", "backup", "backup_manual", "w11", "m365", "teams", "intune", "exchange")
+MIG_COLS = tuple(MIG_TEXT) + MIG_STATE_COLS + ("interv_date", "interv_time")
+
+
+def clean_mig(d):
+    out = {k: text(d.get(k), n) for k, n in MIG_TEXT.items()}
+    for k in MIG_STATE_COLS:
+        v = text(d.get(k), 20).upper()
+        if v not in MIG_STATES:
+            raise ApiError(400, f"État invalide : {v}")
+        out[k] = v
+    out["interv_date"] = opt_date(d.get("interv_date"), "Date d'intervention")
+    t = d.get("interv_time") or None
+    if t is not None and not (isinstance(t, str) and TIME_RE.match(t)):
+        raise ApiError(400, "Heure invalide")
+    out["interv_time"] = t if out["interv_date"] else None
+    if not (out["firstname"] or out["lastname"] or out["pc"]):
+        raise ApiError(400, "Indique au moins un nom, un prénom ou un PC")
+    return out
+
+
+def row_to_mig(r):
+    return {k: r[k] for k in ("id", "created_at") + MIG_COLS}
+
+
+
 # --------------------------------------------------------------------------- agenda (Outlook local ou fichier .ics)
 _AGENDA_CACHE = {}
 
@@ -1411,6 +1454,8 @@ def global_search(con, q):
         out.append({"type": "log", "id": r["project_id"], "title": r["text"][:90], "sub": f"Journal · {r['name']} · {r['date']}"})
     for r in con.execute("SELECT id, text FROM notes WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 10", (lk,)):
         out.append({"type": "note", "id": r["id"], "title": r["text"][:90], "sub": "Note"})
+    for r in con.execute("SELECT id, firstname, lastname, pc, mail FROM migs WHERE firstname LIKE ? ESCAPE '\\' OR lastname LIKE ? ESCAPE '\\' OR pc LIKE ? ESCAPE '\\' OR mail LIKE ? ESCAPE '\\' OR uid LIKE ? ESCAPE '\\' LIMIT 10", (lk, lk, lk, lk, lk)):
+        out.append({"type": "mig", "id": r["id"], "title": f"{r['firstname']} {r['lastname']}".strip() or r["pc"], "sub": f"Migration hors siège · {r['pc']}"})
     ql = q.lower()
     glob = global_rdv(con)
     n = 0
@@ -2051,6 +2096,53 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["obsidian", "export"]):
                 with tx() as con:
                     return self._json(200, export_obsidian(con))
+
+            case ("GET", ["migs"]):
+                with tx() as con:
+                    res = [row_to_mig(r) for r in con.execute("SELECT * FROM migs ORDER BY COALESCE(interv_date, '9999'), lastname, firstname")]
+                return self._json(200, res)
+
+            case ("POST", ["migs"]):
+                m = clean_mig(body)
+                with tx() as con:
+                    cols = ",".join(MIG_COLS)
+                    cur = con.execute(f"INSERT INTO migs({cols}, created_at) VALUES({','.join('?' * len(MIG_COLS))}, ?)",
+                                      [m[c] for c in MIG_COLS] + [now_iso()])
+                    res = row_to_mig(con.execute("SELECT * FROM migs WHERE id = ?", (cur.lastrowid,)).fetchone())
+                return self._json(200, res)
+
+            case ("POST", ["migs", "import"]):
+                rows = body.get("rows")
+                if not isinstance(rows, list) or not rows or len(rows) > 2000:
+                    raise ApiError(400, "Aucune ligne à importer (2000 maximum)")
+                added, skipped = 0, 0
+                with tx() as con:
+                    for raw in rows:
+                        try:
+                            m = clean_mig(raw if isinstance(raw, dict) else {})
+                        except ApiError:
+                            skipped += 1
+                            continue
+                        con.execute(f"INSERT INTO migs({','.join(MIG_COLS)}, created_at) VALUES({','.join('?' * len(MIG_COLS))}, ?)",
+                                    [m[c] for c in MIG_COLS] + [now_iso()])
+                        added += 1
+                return self._json(200, {"added": added, "skipped": skipped})
+
+            case ("PUT", ["migs", mid]):
+                with tx() as con:
+                    old = con.execute("SELECT * FROM migs WHERE id = ?", (to_id(mid),)).fetchone()
+                    if not old:
+                        raise ApiError(404, "Ligne introuvable")
+                    m = clean_mig({**row_to_mig(old), **body})
+                    con.execute("UPDATE migs SET " + ", ".join(f"{c} = ?" for c in MIG_COLS) + " WHERE id = ?",
+                                [m[c] for c in MIG_COLS] + [old["id"]])
+                    res = row_to_mig(con.execute("SELECT * FROM migs WHERE id = ?", (old["id"],)).fetchone())
+                return self._json(200, res)
+
+            case ("DELETE", ["migs", mid]):
+                with tx() as con:
+                    con.execute("DELETE FROM migs WHERE id = ?", (to_id(mid),))
+                return self._json(200, {"ok": True})
 
             case ("GET", ["search"]):
                 with tx() as con:

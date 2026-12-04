@@ -121,3 +121,11 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Détails du ticket** dans une tâche : champs libres nom / valeur (CPU, RAM, nombre de disques, stockage, IP, VLAN…), ajoutables et supprimables, avec un bouton « Copier les détails » pour les coller dans un ticket.
 - **Modèles** : « Enregistrer comme modèle » garde aussi les champs (et leurs valeurs par défaut). Un modèle prêt à l'emploi « Création de VM (exemple) » est fourni, avec checklist et champs.
 - Un petit indicateur sur la carte de la tâche montre le nombre de champs renseignés (détail au survol).
+
+## Version 0.13.0 : migrations hors siège
+
+- Nouveau module **Migrations hors siège** (activable dans Paramètres → Modules) : un tableau par personne avec prénom, nom, mail, ID, PC, modèle de PC, technicien, date et heure d'intervention, et les états (A FAIRE, EN COURS, OK, NON, N/A, PREVU) de Contact, Relance, Compatible, Supp. Trend Micro, Sauvegarde, Sauvegarde (manuel), Windows 11, 365, Teams, Intune, Exchange, ainsi que OU Win 11, Licence et Attributs M365.
+- Les états se changent directement dans le tableau (menus colorés). Compteur d'avancement par ligne, récapitulatif (terminées, interventions de la semaine, à contacter / relancer), filtres et recherche.
+- **Importer depuis Excel** : copier-coller des lignes (avec ou sans en-têtes).
+- **Vérifier les PC** : pastille verte/rouge selon que le poste répond.
+- Ces lignes sont retrouvées par la recherche globale (Ctrl + K). Les données restent dans la base locale (dossier `data/`, jamais envoyé sur GitHub).

@@ -1579,7 +1579,7 @@ async function checkUpdate({ silent = false } = {}) {
 }
 
 /* ================================================================ Rendu global */
-const MODS = [['heures', 'Heures', 'Suivi du temps, pauses, absences, rapport'], ['taches', 'Tâches', 'Kanban, calendrier, récurrence, modèles'], ['projets', 'Projets', 'Fiches projet, journal, compteurs'], ['avancement', 'Avancement', 'Lecture d\'un fichier Excel d\'un projet (graphiques, RDV)']];
+const MODS = [['heures', 'Heures', 'Suivi du temps, pauses, absences, rapport'], ['taches', 'Tâches', 'Kanban, calendrier, récurrence, modèles'], ['projets', 'Projets', 'Fiches projet, journal, compteurs'], ['avancement', 'Avancement', 'Lecture d\'un fichier Excel d\'un projet (graphiques, RDV)'], ['migrations', 'Migrations hors siège', 'Suivi des migrations des personnes hors du siège']];
 const modOn = (k) => (S.settings?.modules || {})[k] !== false;
 const NAV_OPEN_KEY = 'bureau-nav-open';
 const navOpen = () => { try { return localStorage.getItem(NAV_OPEN_KEY) !== '0'; } catch (e) { return true; } };
@@ -1596,6 +1596,7 @@ function renderNav() {
   let h = link('#/accueil', 'home', 'Accueil');
   if (modOn('heures')) h += link('#/heures', 'clock', 'Heures');
   if (modOn('taches')) h += link('#/taches', 'kanban', 'Tâches', '<span class="tag" id="navTaskCount" hidden></span>');
+  if (modOn('migrations')) h += link('#/migrations', 'template', 'Migrations hors siège');
   h += link('#/notes', 'edit', 'Notes');
   if (modOn('projets')) {
     const open = navOpen();
@@ -1649,6 +1650,7 @@ function render() {
   if (S.page === 'projets') renderProjects();
   if (S.page === 'avancement') renderAv();
   if (S.page === 'notes') renderNotes();
+  if (S.page === 'migrations') renderMigs();
   if (S.page === 'projets' && S.projectId) applySplit();
 }
 
@@ -2023,6 +2025,11 @@ function bindAv() {
     }
     if (ev.target.closest('#avRefresh')) return loadAv({ force: true });
     if (ev.target.closest('[data-pc-list]')) return openPcList();
+    if (ev.target.closest('[data-mig-new]')) return openMigForm();
+    if (ev.target.closest('[data-mig-import]')) return openMigImport();
+    if (ev.target.closest('[data-mig-ping]')) return migPing(ev.target.closest('[data-mig-ping]'));
+    const me = ev.target.closest('[data-mig-edit]');
+    if (me) return openMigForm((S.migs || []).find((x) => String(x.id) === me.dataset.migEdit));
     if (ev.target.closest('[data-agenda-refresh]')) return loadAgenda({ force: true });
     if (ev.target.closest('[data-obs-export]')) return obsExport(ev.target.closest('[data-obs-export]'));
     if (ev.target.closest('#obsExport')) return obsExport(ev.target.closest('#obsExport'), $('#obsRes'));
@@ -2115,6 +2122,170 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-svc-del]')) { S.svcDraft.splice(i, 1); renderSvcList(); }
 });
 
+/* ================================================================ Migrations hors siège */
+const MIG_STATES = ['', 'A FAIRE', 'EN COURS', 'OK', 'NON', 'N/A', 'PREVU'];
+const MIG_STEPS = [['compat', 'Compatible'], ['trend', 'Supp. Trend Micro'], ['backup', 'Sauvegarde'], ['backup_manual', 'Sauvegarde (manuel)'], ['w11', 'Windows 11'], ['m365', '365'], ['teams', 'Teams'], ['intune', 'Intune'], ['exchange', 'Exchange']];
+const MIG_FOLLOW = [['contact', 'Contact'], ['relance', 'Relance']];
+const migStClass = (v) => 'st-' + (v ? v.toLowerCase().replace('/', '').replace(' ', '-') : 'vide');
+const migName = (m) => `${m.firstname} ${m.lastname}`.trim() || m.pc;
+const migProgress = (m) => MIG_STEPS.filter(([k]) => m[k] === 'OK' || m[k] === 'N/A').length;
+const in7 = () => iso(addDays(new Date(), 7));
+S.migF = { q: '', tech: '', view: '' };
+async function loadMigs() {
+  try { S.migs = await api('migs'); } catch (e) { fail(e); }
+  if (S.page === 'migrations') renderMigs();
+}
+function migSelect(m, k) {
+  return `<select class="st ${migStClass(m[k])}" data-mig-state="${k}" data-id="${m.id}" aria-label="${esc(k)}">${MIG_STATES.map((s) => `<option value="${s}"${m[k] === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select>`;
+}
+function migsFiltered() {
+  const { q, tech, view } = S.migF, needle = normS(q), soon = in7();
+  return (S.migs || []).filter((m) => {
+    if (tech && m.technician !== tech) return false;
+    if (view === 'open' && migProgress(m) === MIG_STEPS.length) return false;
+    if (view === 'soon' && !(m.interv_date && m.interv_date >= todayISO() && m.interv_date <= soon)) return false;
+    if (view === 'follow' && m.relance !== 'A FAIRE' && m.contact !== 'A FAIRE') return false;
+    if (needle && !normS(`${m.firstname} ${m.lastname} ${m.pc} ${m.mail} ${m.uid} ${m.technician} ${m.pc_model}`).includes(needle)) return false;
+    return true;
+  });
+}
+function renderMigs() {
+  const all = S.migs || [], rows = migsFiltered();
+  const techs = [...new Set(all.map((m) => m.technician).filter(Boolean))].sort();
+  const done = all.filter((m) => migProgress(m) === MIG_STEPS.length).length;
+  const soon = all.filter((m) => m.interv_date && m.interv_date >= todayISO() && m.interv_date <= in7()).length;
+  const follow = all.filter((m) => m.relance === 'A FAIRE' || m.contact === 'A FAIRE').length;
+  $('#migSub').textContent = `${all.length} personne${all.length > 1 ? 's' : ''} suivie${all.length > 1 ? 's' : ''}`;
+  $('#migSum').innerHTML = [['Terminées', `${done}/${all.length}`], ['Intervention cette semaine', soon], ['À contacter / relancer', follow]]
+    .map(([l, v]) => `<div class="mig-stat"><b>${v}</b><span>${l}</span></div>`).join('');
+  const hadFocus = document.activeElement?.matches?.('[data-mig-f=q]');
+  $('#migFilters').innerHTML = `<input type="search" data-mig-f="q" placeholder="Rechercher (nom, PC, mail, ID…)" value="${esc(S.migF.q)}">
+    <select data-mig-f="tech"><option value="">Tous les techniciens</option>${techs.map((t) => `<option${S.migF.tech === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
+    <select data-mig-f="view">${[['', 'Toutes les lignes'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+  if (hadFocus) { const n = $('[data-mig-f=q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+  if (!all.length) { $('#migTable').innerHTML = '<div class="empty-mini">Aucune migration pour l\'instant. Clique sur « Nouvelle ligne » ou « Importer depuis Excel ».</div>'; return; }
+  $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th></tr></thead>
+    <tbody>${rows.map((m) => `<tr>
+      <td><button type="button" class="link-btn" data-mig-edit="${m.id}">${esc(migName(m))}</button></td>
+      <td class="mono">${pingDot(m.pc)}${esc(m.pc)}</td>
+      <td>${m.interv_date ? `${esc(fmtDay(parseISO(m.interv_date), { day: '2-digit', month: '2-digit' }))}${m.interv_time ? ' ' + esc(m.interv_time) : ''}` : '<span class="muted">—</span>'}</td>
+      <td>${esc(m.technician)}</td>
+      ${MIG_FOLLOW.concat(MIG_STEPS).map(([k]) => `<td>${migSelect(m, k)}</td>`).join('')}
+      <td><span class="mig-prog">${migProgress(m)}/${MIG_STEPS.length}</span></td></tr>`).join('') || `<tr><td colspan="${MIG_FOLLOW.length + MIG_STEPS.length + 5}" class="muted">Aucun résultat avec ces filtres.</td></tr>`}</tbody></table>`;
+}
+function openMigForm(m) {
+  const v = m || { firstname: '', lastname: '', mail: '', uid: '', pc: '', pc_model: '', technician: '', ou_w11: '', license: '', m365_attrs: '', note: '', interv_date: '', interv_time: '' };
+  const inp = (k, l) => `<label>${l}<input name="${k}" value="${esc(v[k] || '')}" autocomplete="off"></label>`;
+  const sel = (k, l) => `<label>${l}<select name="${k}">${MIG_STATES.map((s) => `<option value="${s}"${(v[k] || '') === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select></label>`;
+  openModal(`<div class="modal-head"><h2>${m ? 'Modifier la migration' : 'Nouvelle migration'}</h2></div>
+    <form id="migForm">
+      <div class="f-row">${inp('firstname', 'Prénom')}${inp('lastname', 'Nom')}</div>
+      <div class="f-row">${inp('mail', 'Mail')}${inp('uid', 'ID')}</div>
+      <div class="f-row">${inp('pc', 'PC')}${inp('pc_model', 'Modèle du PC')}</div>
+      <div class="f-row">${inp('technician', 'Technicien')}<label>Date d'intervention<input type="date" name="interv_date" value="${esc(v.interv_date || '')}"></label><label>Heure<input type="time" name="interv_time" value="${esc(v.interv_time || '')}"></label></div>
+      <h4>Suivi</h4>
+      <div class="f-row">${MIG_FOLLOW.map(([k, l]) => sel(k, l)).join('')}</div>
+      <div class="f-row mig-steps">${MIG_STEPS.map(([k, l]) => sel(k, l)).join('')}</div>
+      <h4>Windows 11 et Microsoft 365</h4>
+      <div class="f-row">${inp('ou_w11', 'OU Win 11')}${inp('license', 'Licence')}${inp('m365_attrs', 'Attributs M365')}</div>
+      <div class="f-row one"><label>Note<textarea name="note" rows="3">${esc(v.note || '')}</textarea></label></div>
+      <div class="f-actions split"><div>${m ? `<button type="button" class="btn danger" id="migDel">${ic('trash')}Supprimer</button>` : ''}</div>
+        <div class="f-actions-r"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Enregistrer</button></div></div>
+    </form>`);
+  $('#migForm [name=firstname]').focus();
+  $('#migDel')?.addEventListener('click', async (e) => {
+    if (!armed(e.currentTarget, 'Confirmer la suppression')) return;
+    try { await api(`migs/${m.id}`, { method: 'DELETE' }); closeModal(); await loadMigs(); } catch (er) { fail(er); }
+  });
+  $('#migForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = Object.fromEntries(new FormData(ev.target).entries());
+    try {
+      await api(m ? `migs/${m.id}` : 'migs', { method: m ? 'PUT' : 'POST', body });
+      closeModal(); await loadMigs();
+    } catch (er) { fail(er); }
+  });
+}
+const MIG_ORDER = ['firstname', 'lastname', 'mail', 'uid', 'pc', 'pc_model', 'compat', 'trend', 'contact', 'relance', 'interv_date', 'interv_time', 'technician', 'backup', 'backup_manual', 'w11', 'ou_w11', 'license', 'm365_attrs', 'm365', 'teams', 'intune', 'exchange'];
+const MIG_ALIAS = { prenom: 'firstname', nom: 'lastname', mail: 'mail', id: 'uid', pc: 'pc', modelepc: 'pc_model', compatible: 'compat', supptrendmicro: 'trend', contact: 'contact', relance: 'relance', datedintervention: 'interv_date', heuredintervention: 'interv_time', technicien: 'technician', sauvegarde: 'backup', sauvegardemanuel: 'backup_manual', windows11: 'w11', ouwin11: 'ou_w11', licence: 'license', atrtibutsm365: 'm365_attrs', attributsm365: 'm365_attrs', '365': 'm365', teams: 'teams', intune: 'intune', exchange: 'exchange' };
+function parseMigPaste(txt) {
+  const key = (s) => normS(s);
+  const lines = txt.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  let cols = MIG_ORDER, start = 0;
+  const first = lines[0].split('\t').map(key);
+  if (first.filter((c) => MIG_ALIAS[c]).length >= 3) { cols = first.map((c) => MIG_ALIAS[c] || null); start = 1; }
+  const STATE_KEYS = ['compat', 'trend', 'contact', 'relance', 'backup', 'backup_manual', 'w11', 'm365', 'teams', 'intune', 'exchange'];
+  return lines.slice(start).map((ln) => {
+    const o = {};
+    ln.split('\t').forEach((cell, i) => {
+      const k = cols[i]; if (!k) return;
+      let c = cell.trim();
+      if (STATE_KEYS.includes(k)) {
+        c = c.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+        if (c === 'NA') c = 'N/A';
+        if (!MIG_STATES.includes(c)) c = '';
+      } else if (k === 'interv_date') {
+        const m = c.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+        c = m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : /^\d{4}-\d{2}-\d{2}/.test(c) ? c.slice(0, 10) : '';
+      } else if (k === 'interv_time') {
+        const m = c.match(/^(\d{1,2})\s*[h:](\d{2})?/i);
+        c = m ? `${m[1].padStart(2, '0')}:${m[2] || '00'}` : '';
+      }
+      o[k] = c;
+    });
+    return o;
+  }).filter((o) => Object.values(o).some(Boolean));
+}
+function openMigImport() {
+  openModal(`<div class="modal-head"><h2>Importer depuis Excel</h2></div>
+    <form id="migImp"><p class="hint">Dans Excel, sélectionne tes lignes (avec la ligne d'en-têtes si tu veux), copie (Ctrl+C) puis colle ici (Ctrl+V). Sans en-têtes, l'ordre des colonnes doit être : Prénom, Nom, Mail, ID, PC, Modèle PC, Compatible, Supp Trend Micro, Contact, Relance, Date d'intervention, Heure d'intervention, Technicien, Sauvegarde, Sauvegarde (manuel), Windows 11, OU Win 11, Licence, Attributs M365, 365, Teams, Intune, Exchange.</p>
+      <textarea id="migPaste" rows="8" placeholder="Colle ici…"></textarea>
+      <p class="muted small" id="migPreview"></p>
+      <div class="f-actions"><button type="button" class="btn ghost" data-close>Annuler</button><button type="submit" class="btn primary">Importer</button></div></form>`);
+  $('#migPaste').focus();
+  $('#migPaste').addEventListener('input', () => { const n = parseMigPaste($('#migPaste').value).length; $('#migPreview').textContent = n ? `${n} ligne${n > 1 ? 's' : ''} détectée${n > 1 ? 's' : ''}.` : ''; });
+  $('#migImp').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const rows = parseMigPaste($('#migPaste').value);
+    if (!rows.length) return toast('Rien à importer', 'err');
+    try {
+      const r = await api('migs/import', { method: 'POST', body: { rows } });
+      closeModal(); toast(`${r.added} ligne${r.added > 1 ? 's' : ''} importée${r.added > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} ignorée(s)` : ''}`, 'ok'); await loadMigs();
+    } catch (er) { fail(er); }
+  });
+}
+async function migPing(btn) {
+  const hosts = [...new Set((S.migs || []).map((m) => m.pc).filter(Boolean))];
+  if (!hosts.length) return toast('Aucun PC à vérifier', 'ok');
+  btn.disabled = true;
+  try {
+    const res = await api('ping', { method: 'POST', body: { free: true, hosts } });
+    Object.assign(S.ping, res.results); S.pingAt = res.at;
+    const down = hosts.filter((h) => res.results[h] && res.results[h].state !== 'up').length;
+    toast(`${hosts.length - down} en ligne, ${down} éteints ou introuvables`, 'ok');
+  } catch (e) { fail(e); }
+  btn.disabled = false; renderMigs();
+}
+document.addEventListener('change', async (ev) => {
+  const sel = ev.target.closest('[data-mig-state]');
+  if (sel) {
+    try {
+      const upd = await api(`migs/${sel.dataset.id}`, { method: 'PUT', body: { [sel.dataset.migState]: sel.value } });
+      const i = S.migs.findIndex((x) => x.id === upd.id); if (i >= 0) S.migs[i] = upd;
+      renderMigs();
+    } catch (e) { fail(e); loadMigs(); }
+    return;
+  }
+  const f = ev.target.closest('[data-mig-f]');
+  if (f) { S.migF[f.dataset.migF] = f.value; renderMigs(); }
+});
+document.addEventListener('input', (ev) => {
+  const f = ev.target.closest('[data-mig-f=q]');
+  if (!f) return;
+  S.migF.q = f.value; renderMigs();
+});
+
 /* ================================================================ Notes rapides */
 async function loadNotes() {
   try { S.notes = await api('notes'); } catch (e) { fail(e); }
@@ -2155,7 +2326,7 @@ function openSearch() {
     <div id="gsRes" class="gs-res"><div class="empty-mini">Tape au moins 2 lettres.</div></div>`);
   const inp = $('#gsInput'); inp.focus();
   let timer, seq = 0, hits = [], cur = 0;
-  const ICON = { task: 'kanban', project: 'folder', log: 'edit', note: 'edit', rdv: 'chart' };
+  const ICON = { task: 'kanban', project: 'folder', log: 'edit', note: 'edit', rdv: 'chart', mig: 'template' };
   const draw = () => {
     $('#gsRes').innerHTML = hits.length ? hits.map((x, k) => `<button type="button" class="gs-item${k === cur ? ' cur' : ''}" data-gs="${k}">${ic(ICON[x.type] || 'search')}<span><b>${esc(x.title)}</b><span class="muted small">${esc(x.sub)}</span></span></button>`).join('')
       : `<div class="empty-mini">${inp.value.trim().length < 2 ? 'Tape au moins 2 lettres.' : 'Aucun résultat.'}</div>`;
@@ -2165,6 +2336,7 @@ function openSearch() {
     if (x.type === 'task') { const t = S.tasks.find((y) => y.id === x.id); location.hash = '#/taches'; if (t) setTimeout(() => openTaskForm(t), 150); }
     else if (x.type === 'project' || x.type === 'log') location.hash = `#/projets/${x.id}`;
     else if (x.type === 'rdv') location.hash = `#/projets/${x.id}/avancement`;
+    else if (x.type === 'mig') { location.hash = '#/migrations'; setTimeout(() => { const m = (S.migs || []).find((y) => y.id === x.id); if (m) openMigForm(m); }, 400); }
     else location.hash = '#/notes';
   };
   inp.addEventListener('input', () => {
@@ -2215,7 +2387,7 @@ async function copyText(text, msg) {
 
 /* ================================================================ Assistant de premier lancement */
 const PROFILES = {
-  all: ['Tout', { heures: 1, taches: 1, projets: 1, avancement: 1 }],
+  all: ['Tout', { heures: 1, taches: 1, projets: 1, avancement: 1, migrations: 1 }],
   ht: ['Heures + tâches', { heures: 1, taches: 1, projets: 0, avancement: 0 }],
   tp: ['Tâches + projets', { heures: 0, taches: 1, projets: 1, avancement: 1 }],
   t: ['Tâches seules', { heures: 0, taches: 1, projets: 0, avancement: 0 }],
@@ -2256,7 +2428,7 @@ async function route() {
     return;
   }
   S.page = $(`#page-${page}`) ? page : 'accueil';
-  if (S.settings && ['heures', 'taches', 'projets'].includes(S.page) && !modOn(S.page)) { location.replace('#/accueil'); return; }
+  if (S.settings && ['heures', 'taches', 'projets', 'migrations'].includes(S.page) && !modOn(S.page)) { location.replace('#/accueil'); return; }
   S.projectId = S.page === 'projets' && sub ? Number(sub) : null;
   S.avProject = null;
   if (S.projectId && sub2 === 'avancement') {
@@ -2282,6 +2454,7 @@ async function route() {
   if (S.page === 'accueil') { loadRdv(); loadAgenda(); }
   if (S.page === 'avancement') loadAv();
   if (S.page === 'notes') loadNotes();
+  if (S.page === 'migrations') loadMigs();
   window.scrollTo(0, 0);
 }
 
