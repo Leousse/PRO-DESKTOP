@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1102,11 +1102,12 @@ $out = @()
 foreach ($i in $items.Restrict($f)) {
   $subj = $i.Subject
   if ($i.Sensitivity -ge 2) { $subj = 'Privé' }
-  $org = ''; $orgm = ''; $att = @()
+  $org = ''; $orgm = ''; $att = @(); $bd = ''
   if ($subj -ne 'Privé') { try { $org = [string]$i.Organizer } catch { } }
   $hit = $false
   if ($subj -ne 'Privé') { foreach ($k in $kw) { if ($subj -like ('*' + $k + '*')) { $hit = $true; break } } }
   if ($hit) {
+    try { $bd = [string]$i.Body; if ($bd.Length -gt 6000) { $bd = $bd.Substring(0, 6000) } } catch { }
     try { $ex = $i.GetOrganizer().GetExchangeUser(); if ($ex) { $orgm = [string]$ex.PrimarySmtpAddress } } catch { }
     foreach ($r in $i.Recipients) {
       $rm = ''
@@ -1115,7 +1116,7 @@ foreach ($i in $items.Restrict($f)) {
       if ($att.Count -ge 20) { break }
     }
   }
-  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att) }
+  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att); body = $bd }
 }
 ConvertTo-Json -InputObject @($out) -Compress -Depth 6
 """
@@ -1145,6 +1146,7 @@ def agenda_outlook(back, fwd, kws=()):
         if isinstance(e, dict):
             att = e.get("attendees")
             e["attendees"] = [x for x in (att if isinstance(att, list) else [att]) if isinstance(x, dict)]
+            e["body"] = e["body"] if isinstance(e.get("body"), str) else ""
     return data
 
 
@@ -1188,7 +1190,8 @@ def agenda_ics(path, back, fwd):
                             "start": st.strftime("%Y-%m-%dT%H:%M"), "end": en.strftime("%Y-%m-%dT%H:%M"),
                             "allday": allday, "location": ev.get("LOCATION", "").replace("\\,", ","), "busy": 2,
                             "organizer": (ev.get("_org") or {}).get("name", ""), "organizer_mail": (ev.get("_org") or {}).get("mail", ""),
-                            "attendees": ev.get("_att", [])})
+                            "attendees": ev.get("_att", []),
+                            "body": ev.get("DESCRIPTION", "").replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";")[:6000]})
             ev = None
         elif ev is not None and ":" in ln:
             kfull, v = ln.split(":", 1)
@@ -1231,7 +1234,7 @@ def _lines(v):
     return [x.strip() for x in str(v or "").splitlines() if x.strip()]
 
 
-def parse_person(name):
+def parse_person(name, last_first=False):
     n = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", name or "").strip()
     if "," in n:
         last, first = [x.strip() for x in n.split(",", 1)]
@@ -1241,8 +1244,47 @@ def parse_person(name):
     if caps and len(caps) < len(toks):
         return " ".join(t for t in toks if t not in caps), " ".join(caps)
     if len(toks) >= 2:
+        if last_first:   # libellé « Nom/Prénom » : le nom vient en premier
+            return " ".join(toks[1:]), toks[0]
         return toks[0], " ".join(toks[1:])
     return "", n
+
+
+_BODY_FIELDS = {
+    "person": ("nomprenom", "nometprenom", "nomprenomutilisateur", "utilisateur", "personne", "collaborateur", "nomdelutilisateur", "nomcomplet", "beneficiaire"),
+    "lastname": ("nom", "nomdefamille"),
+    "firstname": ("prenom",),
+    "mail": ("mail", "email", "adressemail", "adresseemail", "courriel", "adressedemessagerie", "messagerie"),
+    "uid": ("id", "identifiant", "matricule", "login", "iduser", "idutilisateur", "uid"),
+    "pc": ("pc", "poste", "nomdupc", "nomduposte", "nomdeposte", "nomdelamachine", "hostname", "machine", "ordinateur", "nompc", "nomposte", "numerodepc"),
+    "pc_model": ("modele", "modelepc", "modeledupc", "modeleordinateur", "typedepc", "modeledeposte", "marquemodele"),
+    "service": ("service", "direction", "departement", "entite"),
+}
+
+
+def parse_body(body):
+    """Lit les lignes « Libellé : valeur » du corps du rendez-vous. Retourne (champs reconnus, autres lignes utiles)."""
+    lines = [re.sub(r"\s+", " ", x.replace("\u00a0", " ")).strip() for x in (body or "").replace("\r", "\n").split("\n")]
+    lines = [x for x in lines if x]
+    found, extras, i = {}, [], 0
+    lab_re = re.compile(r"^([^:\t]{1,45}?)\s*[:\t]\s*(.*)$")
+    while i < len(lines):
+        m = lab_re.match(lines[i])
+        if not m or len(lines[i]) > 300:
+            i += 1
+            continue
+        label, val = m.group(1).strip(), m.group(2).strip()
+        if not val and i + 1 < len(lines) and not lab_re.match(lines[i + 1]):   # valeur sur la ligne suivante
+            val = lines[i + 1]
+            i += 1
+        i += 1
+        key = re.sub(r"[^a-z0-9]", "", _norm(label))
+        field = next((f for f, names in _BODY_FIELDS.items() if key in names), None)
+        if field and val and field not in found:
+            found[field] = (label, val)
+        elif val and not field and len(extras) < 12:
+            extras.append(f"{label} : {val}"[:200])
+    return found, extras
 
 
 def mig_candidates(events, st):
@@ -1271,7 +1313,12 @@ def mig_candidates(events, st):
                 continue
             cands.append(a)
         who = cands[0] if len(cands) == 1 else None
-        if who:
+        bf, extras = parse_body(e.get("body"))
+        if "person" in bf:   # « Nom/Prénom : DUPONT Jean » dans le corps du rendez-vous
+            first, last = parse_person(bf["person"][1], last_first=True)
+        elif "lastname" in bf or "firstname" in bf:
+            first, last = bf.get("firstname", ("", ""))[1], bf.get("lastname", ("", ""))[1]
+        elif who:
             first, last = parse_person(who["name"])
         else:   # pas de participant unique : on essaie de retrouver le nom dans l'objet ("W11 Durand")
             rest = title
@@ -1279,8 +1326,13 @@ def mig_candidates(events, st):
                 rest = re.sub(r"(?<!\w)" + re.escape(k) + r"(?!\w)", " ", rest, flags=re.I)
             rest = re.sub(r"[-–:|/_,]+", " ", rest).strip()
             first, last = parse_person(rest) if 0 < len(rest.split()) <= 3 else ("", "")
+        mail = (bf.get("mail", ("", ""))[1] or "").strip()
+        if not MAIL_RE.match(mail):
+            mail = (who or {}).get("mail", "") if MAIL_RE.match((who or {}).get("mail", "")) else ""
         found.append({"key": key, "title": title, "start": e["start"], "allday": bool(e.get("allday")), "organizer": org or orgm,
-                      "firstname": first, "lastname": last, "mail": (who or {}).get("mail", "") if MAIL_RE.match((who or {}).get("mail", "")) else ""})
+                      "firstname": first, "lastname": last, "mail": mail,
+                      "pc": bf.get("pc", ("", ""))[1][:60], "pc_model": bf.get("pc_model", ("", ""))[1][:120],
+                      "uid": bf.get("uid", ("", ""))[1][:60], "service": bf.get("service", ("", ""))[1][:80], "extras": extras})
     return found, others
 
 
@@ -1314,9 +1366,10 @@ def mig_import(keys, ignore):
                 if con.execute("INSERT OR IGNORE INTO mig_seen(key, status, created_at) VALUES(?, 'imported', ?)", (f["key"], now_iso())).rowcount == 0:
                     continue
                 last = f["lastname"] or ("" if f["firstname"] else "À compléter")
-                m = clean_mig({"firstname": f["firstname"], "lastname": last, "mail": f["mail"], "technician": st["my_name"], "contact": "PREVU",
-                               "interv_date": f["start"][:10], "interv_time": None if f["allday"] else f["start"][11:16],
-                               "note": f"Demandé par {f['organizer']} · {f['title']}"})
+                note = "\n".join([f"Demandé par {f['organizer']} · {f['title']}"] + f.get("extras", []))
+                m = clean_mig({"firstname": f["firstname"], "lastname": last, "mail": f["mail"], "uid": f.get("uid", ""), "pc": f.get("pc", ""),
+                               "pc_model": f.get("pc_model", ""), "service": f.get("service", ""), "technician": st["my_name"], "contact": "PREVU",
+                               "interv_date": f["start"][:10], "interv_time": None if f["allday"] else f["start"][11:16], "note": note})
                 cols = ",".join(MIG_COLS)
                 cur = con.execute(f"INSERT INTO migs({cols}, created_at) VALUES({','.join('?' * len(MIG_COLS))}, ?)",
                                   [m[c] for c in MIG_COLS] + [now_iso()])

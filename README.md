@@ -155,3 +155,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - La page **Paramètres** est rangée en 6 onglets : **Temps de travail** (objectifs, jours travaillés, journée type), **Modules**, **Équipe et services** (collègues, services de la DSI, modèles de tâches), **Agenda et notes** (agenda, export Obsidian), **Migrations** (ton nom, mail de disponibilités, rendez-vous, détection dans l'agenda) et **Mise à jour et données**.
 - Un seul bouton « Enregistrer » (toujours visible en bas) enregistre les réglages de tous les onglets ensemble. L'onglet Migrations n'apparaît que si le module est activé.
 - Aucun réglage n'a changé : seul l'emplacement des champs est différent.
+
+## Version 0.15.3 : lecture du corps des rendez-vous
+
+- Pour les migrations détectées dans l'agenda, l'appli lit maintenant le **corps du rendez-vous** : les lignes « Libellé : valeur » (la valeur peut aussi être sur la ligne suivante). « Nom/Prénom : DURAND Marie » donne le nom et le prénom (le nom en premier ; les mots en MAJUSCULES sont pris pour le nom). Sont reconnus : Nom/Prénom, Nom, Prénom, Mail, ID, PC (ou Poste), Modèle, Service.
+- Priorité pour la personne : le corps du rendez-vous, puis l'unique participant, puis l'objet. Les autres lignes du corps (téléphone, site…) sont gardées dans la note de la ligne.
+- La fenêtre « RDV de l'agenda » affiche ce qui a été trouvé (personne, mail, PC, modèle, service) avant l'import.
