@@ -8,7 +8,9 @@ L'interface s'ouvre dans une fenetre Edge en mode application.
 """
 import csv
 import io
+import hashlib
 import json
+import unicodedata
 import logging
 import os
 import re
@@ -31,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -70,6 +72,12 @@ SERVER = None
 RESTART = False
 
 # =========================================================================== base de donnees
+MIG_AGENDA_DEFAULTS = {
+    "mig_organizers": "",     # personnes dont les rendez-vous sont des migrations hors siege (nom ou mail, un par ligne)
+    "mig_keywords": "migration\nwindows 11\nw11\nwin 11\nwin11",
+    "mig_auto_import": "0",
+}
+
 MAIL_DEFAULTS = {
     "mail_cc": "",            # adresse(s) en copie visible (ta cheffe)
     "mail_attach": "",        # piece(s) jointe(s) du mail de disponibilite, un chemin par ligne
@@ -101,6 +109,7 @@ DEFAULT_SETTINGS = {
     "setup_done": "0",
     "short_breaks_min": "10",  # 2 x 5 min de pauses courtes, ajoutees automatiquement
     **MAIL_DEFAULTS,
+    **{k: v for k, v in MIG_AGENDA_DEFAULTS.items()},
 }
 
 SCHEMA = """
@@ -153,8 +162,10 @@ CREATE TABLE IF NOT EXISTS migs(
     m365_attrs TEXT NOT NULL DEFAULT '', m365 TEXT NOT NULL DEFAULT '', teams TEXT NOT NULL DEFAULT '',
     intune TEXT NOT NULL DEFAULT '', exchange TEXT NOT NULL DEFAULT '',
     service TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '', src_key TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mig_seen(key TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notes(
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     text        TEXT NOT NULL,
@@ -260,6 +271,9 @@ def init_db():
             con.execute("ALTER TABLE tasks ADD COLUMN fields TEXT NOT NULL DEFAULT '[]'")          # v0.12 : champs de ticket
         if "service" not in [r[1] for r in con.execute("PRAGMA table_info(migs)")]:
             con.execute("ALTER TABLE migs ADD COLUMN service TEXT NOT NULL DEFAULT ''")           # v0.14 : service de la personne
+        if "source" not in [r[1] for r in con.execute("PRAGMA table_info(migs)")]:
+            con.execute("ALTER TABLE migs ADD COLUMN source TEXT NOT NULL DEFAULT ''")              # v0.15 : ligne venue de l'agenda
+            con.execute("ALTER TABLE migs ADD COLUMN src_key TEXT NOT NULL DEFAULT ''")
         if "services" not in [r[1] for r in con.execute("PRAGMA table_info(projects)")]:
             con.execute("ALTER TABLE projects ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")
         first_start = con.execute("SELECT 1 FROM settings WHERE key = 'setup_done'").fetchone() is None
@@ -304,6 +318,9 @@ def public_settings(con):
         "short_breaks_min": int(float(get_setting(con, "short_breaks_min") or 10)),
         **{k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in MAIL_DEFAULTS.items() if k != "rdv_minutes"},
         "rdv_minutes": int(float(get_setting(con, "rdv_minutes") or 60)),
+        "mig_organizers": get_setting(con, "mig_organizers") or "",
+        "mig_keywords": get_setting(con, "mig_keywords") if get_setting(con, "mig_keywords") is not None else MIG_AGENDA_DEFAULTS["mig_keywords"],
+        "mig_auto_import": get_setting(con, "mig_auto_import") == "1",
     }
 
 
@@ -535,6 +552,13 @@ def clean_settings(body):
                    ("tpl_rdv_body", 8000), ("rdv_location", 200)):
         if key in body:
             out[key] = text(body[key], n)
+    if "mig_organizers" in body:
+        out["mig_organizers"] = "\n".join(x.strip() for x in text(body["mig_organizers"], 3000).splitlines() if x.strip())[:3000]
+    if "mig_keywords" in body:
+        kws = [re.sub(r"[^\w .'-]", "", x).strip() for x in text(body["mig_keywords"], 1000).splitlines()]
+        out["mig_keywords"] = "\n".join(x for x in kws if x)[:1000]
+    if "mig_auto_import" in body:
+        out["mig_auto_import"] = "1" if body["mig_auto_import"] in (True, "1", 1, "true") else "0"
     if "rdv_minutes" in body:
         v = int(float(body["rdv_minutes"]))
         if not 5 <= v <= 480:
@@ -873,7 +897,7 @@ def clean_mig(d):
 
 
 def row_to_mig(r):
-    return {k: r[k] for k in ("id", "created_at") + MIG_COLS}
+    return {**{k: r[k] for k in ("id", "created_at") + MIG_COLS}, "source": r["source"]}
 
 
 
@@ -1070,6 +1094,7 @@ $cal = $o.GetNamespace('MAPI').GetDefaultFolder(9)
 $items = $cal.Items
 $items.IncludeRecurrences = $true
 $items.Sort('[Start]')
+$kw = @(($env:BUREAU_KW -split '\|') | Where-Object { $_ })
 $s = (Get-Date).Date.AddDays(__BACK__)
 $e = (Get-Date).Date.AddDays(__FWD__)
 $f = "[Start] >= '" + $s.ToString('g') + "' AND [Start] < '" + $e.ToString('g') + "'"
@@ -1077,20 +1102,34 @@ $out = @()
 foreach ($i in $items.Restrict($f)) {
   $subj = $i.Subject
   if ($i.Sensitivity -ge 2) { $subj = 'Privé' }
-  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus }
+  $org = ''; $orgm = ''; $att = @()
+  if ($subj -ne 'Privé') { try { $org = [string]$i.Organizer } catch { } }
+  $hit = $false
+  if ($subj -ne 'Privé') { foreach ($k in $kw) { if ($subj -like ('*' + $k + '*')) { $hit = $true; break } } }
+  if ($hit) {
+    try { $ex = $i.GetOrganizer().GetExchangeUser(); if ($ex) { $orgm = [string]$ex.PrimarySmtpAddress } } catch { }
+    foreach ($r in $i.Recipients) {
+      $rm = ''
+      try { $ex = $r.AddressEntry.GetExchangeUser(); if ($ex) { $rm = [string]$ex.PrimarySmtpAddress } else { $rm = [string]$r.Address } } catch { }
+      $att += [pscustomobject]@{ name = [string]$r.Name; mail = $rm; type = [int]$r.Type }
+      if ($att.Count -ge 20) { break }
+    }
+  }
+  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att) }
 }
 ConvertTo-Json -InputObject @($out) -Compress
 """
 
 
-def agenda_outlook(back, fwd):
+def agenda_outlook(back, fwd, kws=()):
     if os.name != "nt":
         raise ApiError(400, "La lecture d'Outlook ne fonctionne que sous Windows (Outlook classique installé).")
     script = _PS_OUTLOOK.replace("__BACK__", str(int(back))).replace("__FWD__", str(int(fwd)))
     enc = __import__("base64").b64encode(script.encode("utf-16-le")).decode()
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                           env={**os.environ, "BUREAU_KW": "|".join(re.sub(r"[*?\[\]|]", "", k) for k in kws)},
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as e:
         raise ApiError(400, f"Impossible de lancer PowerShell : {e}")
@@ -1142,27 +1181,141 @@ def agenda_ics(path, back, fwd):
                 en = en or st
                 out.append({"title": ev.get("SUMMARY", "(sans titre)").replace("\\,", ",").replace("\\n", " "),
                             "start": st.strftime("%Y-%m-%dT%H:%M"), "end": en.strftime("%Y-%m-%dT%H:%M"),
-                            "allday": allday, "location": ev.get("LOCATION", "").replace("\\,", ","), "busy": 2})
+                            "allday": allday, "location": ev.get("LOCATION", "").replace("\\,", ","), "busy": 2,
+                            "organizer": (ev.get("_org") or {}).get("name", ""), "organizer_mail": (ev.get("_org") or {}).get("mail", ""),
+                            "attendees": ev.get("_att", [])})
             ev = None
         elif ev is not None and ":" in ln:
-            k, v = ln.split(":", 1)
-            ev[k.split(";")[0].upper()] = v
+            kfull, v = ln.split(":", 1)
+            k = kfull.split(";")[0].upper()
+            if k in ("ORGANIZER", "ATTENDEE"):
+                cn = re.search(r'CN=("([^"]*)"|[^;:]*)', kfull)
+                who = {"name": (cn.group(2) if cn and cn.group(2) is not None else (cn.group(1) if cn else "")).strip('"'),
+                       "mail": v[7:] if v.lower().startswith("mailto:") else v, "type": 1}
+                if k == "ORGANIZER":
+                    ev["_org"] = who
+                else:
+                    ev.setdefault("_att", []).append(who)
+            else:
+                ev[k] = v
     out.sort(key=lambda e: e["start"])
     return out
 
 
-def get_agenda(src, ics_path, back=0, fwd=7):
+def get_agenda(src, ics_path, back=0, fwd=7, kws=()):
     if src == "off":
         return {"source": "off", "events": []}
-    key = (src, ics_path, back, fwd)
+    key = (src, ics_path, back, fwd, tuple(kws))
     hit = _AGENDA_CACHE.get(key)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
-    events = agenda_outlook(back, fwd) if src == "outlook" else agenda_ics(ics_path, back, fwd)
+    events = agenda_outlook(back, fwd, kws) if src == "outlook" else agenda_ics(ics_path, back, fwd)
     res = {"source": src, "events": events, "at": datetime.now().isoformat(timespec="seconds")}
     _AGENDA_CACHE.clear()
     _AGENDA_CACHE[key] = (time.time(), res)
     return res
+
+
+# --------------------------------------------------------------------------- rendez-vous de migration detectes dans l'agenda
+def _norm(v):
+    v = unicodedata.normalize("NFD", str(v or "").lower())
+    return re.sub(r"\s+", " ", "".join(c for c in v if unicodedata.category(c) != "Mn")).strip()
+
+
+def _lines(v):
+    return [x.strip() for x in str(v or "").splitlines() if x.strip()]
+
+
+def parse_person(name):
+    n = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", name or "").strip()
+    if "," in n:
+        last, first = [x.strip() for x in n.split(",", 1)]
+        return first, last
+    toks = n.split()
+    caps = [t for t in toks if len(t) > 1 and t.isupper()]
+    if caps and len(caps) < len(toks):
+        return " ".join(t for t in toks if t not in caps), " ".join(caps)
+    if len(toks) >= 2:
+        return toks[0], " ".join(toks[1:])
+    return "", n
+
+
+def mig_candidates(events, st):
+    """Rendez-vous dont l'objet contient un mot-cle ET dont l'organisateur est dans la liste. Retourne (retenus, autres)."""
+    orgs = [_norm(x) for x in _lines(st["mig_organizers"])]
+    kws = [_norm(x) for x in _lines(st["mig_keywords"])]
+    me = _norm(st["my_name"])
+    found, others = [], []
+    for e in events:
+        title = e.get("title") or ""
+        nt = _norm(title)
+        if title == "Privé" or not kws or not any(k in nt for k in kws):
+            continue
+        org, orgm = e.get("organizer") or "", e.get("organizer_mail") or ""
+        ho = _norm(f"{org} {orgm}")
+        if not any(o in ho for o in orgs):
+            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"]})
+            continue
+        key = hashlib.sha1(f"{e['start']}|{nt}|{_norm(org)}".encode()).hexdigest()[:16]
+        cands = []
+        for a in e.get("attendees") or []:
+            an = _norm(a.get("name"))
+            if (org and an == _norm(org)) or (me and me in an) or (orgm and (a.get("mail") or "").lower() == orgm.lower()):
+                continue
+            cands.append(a)
+        who = cands[0] if len(cands) == 1 else None
+        if who:
+            first, last = parse_person(who["name"])
+        else:   # pas de participant unique : on essaie de retrouver le nom dans l'objet ("W11 Durand")
+            rest = title
+            for k in _lines(st["mig_keywords"]) + ["windows", "poste", "pc", "rdv", "de", "du", "la", "le", "pour", "11"]:
+                rest = re.sub(r"(?<!\w)" + re.escape(k) + r"(?!\w)", " ", rest, flags=re.I)
+            rest = re.sub(r"[-–:|/_,]+", " ", rest).strip()
+            first, last = parse_person(rest) if 0 < len(rest.split()) <= 3 else ("", "")
+        found.append({"key": key, "title": title, "start": e["start"], "allday": bool(e.get("allday")), "organizer": org or orgm,
+                      "firstname": first, "lastname": last, "mail": (who or {}).get("mail", "") if MAIL_RE.match((who or {}).get("mail", "")) else ""})
+    return found, others
+
+
+def _mig_settings(con):
+    return {k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in {**MIG_AGENDA_DEFAULTS, "my_name": "", "agenda_source": "off", "ics_path": ""}.items()}
+
+
+def mig_scan():
+    with tx() as con:  # pas de verrou pendant la lecture d'Outlook
+        st = _mig_settings(con)
+    if st["agenda_source"] == "off":
+        raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda et Obsidian ».")
+    if not _lines(st["mig_organizers"]):
+        raise ApiError(400, "Indique d'abord les personnes qui te demandent des migrations (Paramètres, « Rendez-vous de migration »).")
+    ag = get_agenda(st["agenda_source"], st["ics_path"], -7, 60, tuple(_lines(st["mig_keywords"])))
+    found, others = mig_candidates(ag["events"], st)
+    with tx() as con:
+        seen = {r["key"] for r in con.execute("SELECT key FROM mig_seen")}
+    return st, [f for f in found if f["key"] not in seen], [f for f in found if f["key"] in seen], others
+
+
+def mig_import(keys, ignore):
+    st, new, _known, _others = mig_scan()
+    keys, ignore = set(keys or []), set(ignore or [])
+    added = 0
+    with tx() as con:
+        for f in new:
+            if f["key"] in ignore:
+                con.execute("INSERT OR IGNORE INTO mig_seen(key, status, created_at) VALUES(?, 'ignored', ?)", (f["key"], now_iso()))
+            elif f["key"] in keys:
+                if con.execute("INSERT OR IGNORE INTO mig_seen(key, status, created_at) VALUES(?, 'imported', ?)", (f["key"], now_iso())).rowcount == 0:
+                    continue
+                last = f["lastname"] or ("" if f["firstname"] else "À compléter")
+                m = clean_mig({"firstname": f["firstname"], "lastname": last, "mail": f["mail"], "technician": st["my_name"], "contact": "PREVU",
+                               "interv_date": f["start"][:10], "interv_time": None if f["allday"] else f["start"][11:16],
+                               "note": f"Demandé par {f['organizer']} · {f['title']}"})
+                cols = ",".join(MIG_COLS)
+                cur = con.execute(f"INSERT INTO migs({cols}, created_at) VALUES({','.join('?' * len(MIG_COLS))}, ?)",
+                                  [m[c] for c in MIG_COLS] + [now_iso()])
+                con.execute("UPDATE migs SET source = 'agenda', src_key = ? WHERE id = ?", (f["key"], cur.lastrowid))
+                added += 1
+    return {"added": added, "ignored": len([f for f in new if f["key"] in ignore])}
 
 
 # --------------------------------------------------------------------------- export vers Obsidian
@@ -2356,6 +2509,13 @@ class Handler(BaseHTTPRequestHandler):
                                 [m[c] for c in MIG_COLS] + [old["id"]])
                     res = row_to_mig(con.execute("SELECT * FROM migs WHERE id = ?", (old["id"],)).fetchone())
                 return self._json(200, res)
+
+            case ("GET", ["migs", "agenda"]):
+                _st, new, known, others = mig_scan()
+                return self._json(200, {"new": new, "known": len(known), "others": others[:20], "others_count": len(others)})
+
+            case ("POST", ["migs", "agenda"]):
+                return self._json(200, mig_import(body.get("keys"), body.get("ignore")))
 
             case ("POST", ["migs", "bulk"]):
                 ids = [to_id(x) for x in (body.get("ids") or [])][:500]

@@ -1491,6 +1491,7 @@ function renderSettings() {
   f.ics_path.value = s.ics_path || '';
   f.obsidian_path.value = s.obsidian_path || '';
   MAIL_KEYS.forEach((k) => { if (f[k]) f[k].value = s[k] ?? ''; });
+  if (f.mig_auto_import) f.mig_auto_import.checked = !!s.mig_auto_import;
   S.svcDraft = JSON.parse(JSON.stringify(s.services || []));
   renderSvcList();
   renderTplList();
@@ -2030,6 +2031,7 @@ function bindAv() {
     if (ev.target.closest('[data-mig-import]')) return openMigImport();
     if (ev.target.closest('[data-mig-ping]')) return migPing(ev.target.closest('[data-mig-ping]'));
     if (ev.target.closest('[data-mig-mail]')) return openMigMail();
+    if (ev.target.closest('[data-mig-agenda]')) return openMigAgenda();
     const mr = ev.target.closest('[data-mig-rdv]');
     if (mr) return openMigRdv((S.migs || []).find((x) => String(x.id) === mr.dataset.migRdv));
     const me = ev.target.closest('[data-mig-edit]');
@@ -2137,7 +2139,7 @@ const in7 = () => iso(addDays(new Date(), 7));
 S.migF = { q: '', tech: '', view: '', service: '' };
 async function loadMigs() {
   try { S.migs = await api('migs'); } catch (e) { fail(e); }
-  if (S.page === 'migrations') renderMigs();
+  if (S.page === 'migrations') { renderMigs(); if (Date.now() - (S.migAgendaAt || 0) > 300000) migAgendaCheck(); }
 }
 function migSelect(m, k) {
   return `<select class="st ${migStClass(m[k])}" data-mig-state="${k}" data-id="${m.id}" aria-label="${esc(k)}">${MIG_STATES.map((s) => `<option value="${s}"${m[k] === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select>`;
@@ -2172,7 +2174,7 @@ function renderMigs() {
   if (!all.length) { $('#migTable').innerHTML = '<div class="empty-mini">Aucune migration pour l\'instant. Clique sur « Nouvelle ligne » ou « Importer depuis Excel ».</div>'; return; }
   $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>Service</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th><th></th></tr></thead>
     <tbody>${rows.map((m) => `<tr>
-      <td><button type="button" class="link-btn" data-mig-edit="${m.id}">${esc(migName(m))}</button></td>
+      <td><button type="button" class="link-btn" data-mig-edit="${m.id}">${esc(migName(m))}</button>${m.source === 'agenda' ? ' <span class="ag-tag" title="Ajouté depuis ton agenda">agenda</span>' : ''}</td>
       <td>${esc(m.service)}</td>
       <td class="mono">${pingDot(m.pc)}${esc(m.pc)}</td>
       <td>${m.interv_date ? `${esc(fmtDay(parseISO(m.interv_date), { day: '2-digit', month: '2-digit' }))}${m.interv_time ? ' ' + esc(m.interv_time) : ''}` : '<span class="muted">—</span>'}</td>
@@ -2295,8 +2297,52 @@ document.addEventListener('input', (ev) => {
   S.migF.q = f.value; renderMigs();
 });
 
+/* ---------- Rendez-vous de migration détectés dans l'agenda */
+async function migAgendaCheck() {
+  const s = S.settings || {};
+  const box = $('#migAgenda');
+  if (!box || !s.agenda_source || s.agenda_source === 'off' || !(s.mig_organizers || '').trim()) return;
+  S.migAgendaAt = Date.now();
+  try {
+    let r = await api('migs/agenda');
+    if (s.mig_auto_import && r.new.length) {
+      const done = await api('migs/agenda', { method: 'POST', body: { keys: r.new.map((x) => x.key), ignore: [] } });
+      if (done.added) { toast(`${plural(done.added, 'rendez-vous', 'rendez-vous')} importé${done.added > 1 ? 's' : ''} depuis l'agenda`, 'ok'); S.migs = await api('migs'); if (S.page === 'migrations') renderMigs(); }
+      r = { ...r, new: [] };
+    }
+    const b = $('#migAgenda');
+    if (!b) return;
+    b.innerHTML = r.new.length ? `<div class="mig-banner"><span><b>${plural(r.new.length, 'nouveau rendez-vous', 'nouveaux rendez-vous')}</b> de migration détecté${r.new.length > 1 ? 's' : ''} dans ton agenda.</span><button type="button" class="btn primary small" data-mig-agenda>Voir et importer</button></div>` : '';
+  } catch (e) { /* silencieux : l'erreur s'affiche si tu ouvres « RDV de l'agenda » */ }
+}
+async function openMigAgenda() {
+  openModal(`<div class="modal-head"><h2>RDV de l'agenda</h2></div><div id="agBody"><p class="muted">Lecture de ton agenda…</p></div>`);
+  let r;
+  try { r = await api('migs/agenda'); } catch (e) { $('#agBody').innerHTML = `<p class="hint">${esc(e.message || String(e))}</p><div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>`; return; }
+  const when = (x) => `${fmtDay(parseISO(x.start.slice(0, 10)), { weekday: 'short', day: 'numeric', month: 'short' })}${x.allday ? '' : ' à ' + frHour(x.start.slice(11, 16))}`;
+  $('#agBody').innerHTML = `
+    <p class="hint">Rendez-vous des 7 derniers et des 60 prochains jours dont l'objet contient un mot-clé et dont l'organisateur est dans ta liste. Rien n'est modifié dans Outlook.</p>
+    ${r.new.length ? `<form id="agForm"><div class="mail-who ag-list">${r.new.map((x) => `<label class="check"><input type="checkbox" data-key="${x.key}" checked> <span><b>${esc(x.title)}</b><br><span class="muted small">${esc(when(x))} · demandé par ${esc(x.organizer || '?')} · ${x.firstname || x.lastname ? 'personne : ' + esc(`${x.firstname} ${x.lastname}`.trim()) : 'personne à compléter'}${x.mail ? ' · ' + esc(x.mail) : ''}</span></span></label>`).join('')}</div>
+      <div class="f-actions"><button type="button" class="btn ghost" id="agIgnore">Ne plus proposer les non cochés</button><button type="submit" class="btn primary" id="agGo">Importer la sélection</button></div></form>`
+      : `<p>Aucun nouveau rendez-vous à importer.${r.known ? ` (${plural(r.known, 'rendez-vous déjà traité', 'rendez-vous déjà traités')})` : ''}</p>`}
+    ${r.others_count ? `<details class="ag-others"><summary>${plural(r.others_count, 'rendez-vous', 'rendez-vous')} avec un mot-clé mais un autre organisateur</summary><ul>${r.others.map((x) => `<li>${esc(x.title)} <span class="muted small">· ${esc(x.organizer)}</span></li>`).join('')}</ul><p class="muted small">Si l'un d'eux est une migration à toi de suivre, ajoute son organisateur dans Paramètres.</p></details>` : ''}
+    ${r.new.length ? '' : '<div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>'}`;
+  const f = $('#agForm');
+  if (!f) return;
+  const split = () => ({ keys: $$('#agForm [data-key]:checked').map((i) => i.dataset.key), ignore: $$('#agForm [data-key]:not(:checked)').map((i) => i.dataset.key) });
+  const send = async (body) => {
+    try {
+      const d = await api('migs/agenda', { method: 'POST', body });
+      closeModal(); if (d.added) toast(`${plural(d.added, 'migration')} ajoutée${d.added > 1 ? 's' : ''} (catégorie hors siège)`, 'ok');
+      S.migAgendaAt = 0; await loadMigs();
+    } catch (e) { fail(e); }
+  };
+  f.addEventListener('submit', (ev) => { ev.preventDefault(); const x = split(); if (!x.keys.length) return toast('Rien de coché', 'err'); send({ keys: x.keys, ignore: [] }); });
+  $('#agIgnore').addEventListener('click', () => { const x = split(); if (!x.ignore.length) return toast('Tout est coché', 'err'); send({ keys: x.keys, ignore: x.ignore }); });
+}
+
 /* ---------- Mails et rendez-vous (brouillons Outlook, jamais envoyés) */
-const MAIL_KEYS = ['my_name', 'mail_cc', 'mail_attach', 'tpl_dispo_subject', 'tpl_dispo_body', 'tpl_rdv_subject', 'tpl_rdv_body', 'rdv_minutes', 'rdv_location'];
+const MAIL_KEYS = ['mig_organizers', 'mig_keywords', 'my_name', 'mail_cc', 'mail_attach', 'tpl_dispo_subject', 'tpl_dispo_body', 'tpl_rdv_subject', 'tpl_rdv_body', 'rdv_minutes', 'rdv_location'];
 const MAIL_RE = /^[^@\s;,<>"]+@[^@\s;,<>"]+\.[^@\s;,<>"]+$/;
 const tplFill = (str, vars) => String(str || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (all, k) => (k in vars ? vars[k] : all)).replace(/[ \t]{2,}/g, ' ').replace(/ +([.,])/g, '$1').replace(/[ \t]+\n/g, '\n');
 function migServices(withSettings) {
@@ -2760,7 +2806,7 @@ function bind() {
         colleagues: f.colleagues.value.split('\n'),
         services: S.svcDraft.filter((x) => x.name.trim()),
         agenda_source: f.agenda_source.value, ics_path: f.ics_path.value, obsidian_path: f.obsidian_path.value,
-        ...Object.fromEntries(MAIL_KEYS.map((k) => [k, f[k].value])),
+        ...Object.fromEntries(MAIL_KEYS.map((k) => [k, f[k].value])), mig_auto_import: f.mig_auto_import.checked,
       } });
       S.agendaAt = 0;
       toast('Paramètres enregistrés', 'ok');

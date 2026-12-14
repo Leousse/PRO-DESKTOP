@@ -51,12 +51,14 @@
       <header class="page-head">
         <div><h1>Migrations hors siège</h1><p class="sub" id="migSub"></p></div>
         <div class="actions">
+          <button type="button" class="btn ghost" data-mig-agenda>RDV de l'agenda</button>
           <button type="button" class="btn ghost" data-mig-mail>Demander les disponibilités</button>
           <button type="button" class="btn ghost" data-mig-ping><i data-icon="sync"></i>Vérifier les PC</button>
           <button type="button" class="btn ghost" data-mig-import>Importer depuis Excel</button>
           <button type="button" class="btn primary" data-mig-new><i data-icon="plus"></i>Nouvelle ligne</button>
         </div>
       </header>
+      <div id="migAgenda"></div>
       <div class="mig-sum" id="migSum"></div>
       <div class="filters" id="migFilters"></div>
       <div class="card mig-card"><div class="mig-scroll" id="migTable"></div></div>
@@ -203,6 +205,11 @@
         <div class="f-row one"><label>Rendez-vous : texte de l'invitation<textarea name="tpl_rdv_body" rows="7"></textarea></label></div>
         <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
           <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
+        <h4>Rendez-vous de migration (agenda)</h4>
+        <p class="hint">Les rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés <b>et</b> dont l'organisateur est dans la liste sont proposés comme migrations hors siège (date et heure reprises). Nécessite l'agenda activé ci-dessus. Renseigne aussi « Ton nom » plus haut pour que tu ne sois pas pris pour la personne concernée.</p>
+        <div class="f-row one"><label>Qui te demande des migrations (nom ou adresse mail, un par ligne)<textarea name="mig_organizers" rows="3" placeholder="Paul Martin&#10;prenom.nom@entreprise.fr"></textarea></label></div>
+        <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>
+        <label class="check"><input type="checkbox" name="mig_auto_import"> Importer automatiquement les nouveaux rendez-vous détectés (sinon un bandeau te les propose)</label>
         <h4>Services de la DSI</h4>
         <p class="hint">Crée tes services et place-y les personnes que tu veux (choisies parmi tes collègues ci-dessus, enregistre d'abord les nouveaux noms). Ensuite tu peux dire qu'une tâche ou un projet est « avec » tel service. Le filtre d'un service montre aussi les tâches de ses membres.</p>
         <div id="svcList" class="svc-list"></div>
