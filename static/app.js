@@ -2156,9 +2156,13 @@ async function loadMigs() {
 function migSelect(m, k) {
   return `<select class="st ${migStClass(m[k])}" data-mig-state="${k}" data-id="${m.id}" aria-label="${esc(k)}">${MIG_STATES.map((s) => `<option value="${s}"${m[k] === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select>`;
 }
+const migStart = () => { const t = new Date(); t.setHours(0, 0, 0, 0); return iso(addDays(t, -((t.getDay() + 6) % 7) - 7)); };   // lundi de la semaine dernière
+const migArchived = (m) => !!m.interv_date && m.interv_date < migStart() && m.w11 === 'OK';                                   // passée et Windows 11 terminé
 function migsFiltered() {
   const { q, tech, view } = S.migF, needle = normS(q), soon = in7();
   return (S.migs || []).filter((m) => {
+    if (view !== 'all' && view !== 'archive' && migArchived(m)) return false;
+    if (view === 'archive' && !migArchived(m)) return false;
     if (tech && m.technician !== tech) return false;
     if (S.migF.service && m.service !== S.migF.service) return false;
     if (view === 'open' && migProgress(m) === MIG_STEPS.length) return false;
@@ -2171,17 +2175,18 @@ function migsFiltered() {
 function renderMigs() {
   const all = S.migs || [], rows = migsFiltered();
   const techs = [...new Set(all.map((m) => m.technician).filter(Boolean))].sort();
-  const done = all.filter((m) => migProgress(m) === MIG_STEPS.length).length;
-  const soon = all.filter((m) => m.interv_date && m.interv_date >= todayISO() && m.interv_date <= in7()).length;
-  const follow = all.filter((m) => m.relance === 'A FAIRE' || m.contact === 'A FAIRE').length;
-  $('#migSub').textContent = `${all.length} personne${all.length > 1 ? 's' : ''} suivie${all.length > 1 ? 's' : ''}`;
-  $('#migSum').innerHTML = [['Terminées', `${done}/${all.length}`], ['Intervention cette semaine', soon], ['À contacter / relancer', follow]]
+  const arch = all.filter(migArchived).length, live = all.filter((m) => !migArchived(m));
+  const done = live.filter((m) => migProgress(m) === MIG_STEPS.length).length;
+  const soon = live.filter((m) => m.interv_date && m.interv_date >= todayISO() && m.interv_date <= in7()).length;
+  const follow = live.filter((m) => m.relance === 'A FAIRE' || m.contact === 'A FAIRE').length;
+  $('#migSub').textContent = `${live.length} à suivre${arch ? ` · ${arch} archivée${arch > 1 ? 's' : ''} (menu « Archivées »)` : ''}`;
+  $('#migSum').innerHTML = [['Terminées', `${done}/${live.length}`], ['Intervention cette semaine', soon], ['À contacter / relancer', follow]]
     .map(([l, v]) => `<div class="mig-stat"><b>${v}</b><span>${l}</span></div>`).join('');
   const hadFocus = document.activeElement?.matches?.('[data-mig-f=q]');
   $('#migFilters').innerHTML = `<input type="search" data-mig-f="q" placeholder="Rechercher (nom, PC, mail, ID…)" value="${esc(S.migF.q)}">
     <select data-mig-f="service"><option value="">Tous les services</option>${migServices().map((t) => `<option${S.migF.service === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <select data-mig-f="tech"><option value="">Tous les techniciens</option>${techs.map((t) => `<option${S.migF.tech === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
-    <select data-mig-f="view">${[['', 'Toutes les lignes'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    <select data-mig-f="view">${[['', 'À suivre (semaine dernière et à venir)'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer'], ['archive', 'Archivées (passées et terminées)'], ['all', 'Toutes les lignes']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   if (hadFocus) { const n = $('[data-mig-f=q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   if (!all.length) { $('#migTable').innerHTML = '<div class="empty-mini">Aucune migration pour l\'instant. Clique sur « Nouvelle ligne » ou « Importer depuis Excel ».</div>'; return; }
   $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>Service</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th><th></th></tr></thead>
@@ -2333,7 +2338,7 @@ async function openMigAgenda() {
   try { r = await api('migs/agenda'); } catch (e) { $('#agBody').innerHTML = `<p class="hint">${esc(e.message || String(e))}</p><div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>`; return; }
   const when = (x) => `${fmtDay(parseISO(x.start.slice(0, 10)), { weekday: 'short', day: 'numeric', month: 'short' })}${x.allday ? '' : ' à ' + frHour(x.start.slice(11, 16))}`;
   $('#agBody').innerHTML = `
-    <p class="hint">Rendez-vous des 30 derniers et des 60 prochains jours dont l'objet contient un mot-clé et dont l'organisateur est dans ta liste. Rien n'est modifié dans Outlook.</p>
+    <p class="hint">Rendez-vous de la semaine dernière et des 60 prochains jours dont l'objet contient un mot-clé et dont l'organisateur est dans ta liste. Rien n'est modifié dans Outlook.</p>
     ${r.new.length ? `<form id="agForm"><div class="mail-who ag-list">${r.new.map((x) => `<label class="check"><input type="checkbox" data-key="${x.key}" checked> <span><b>${esc(x.title)}</b><br><span class="muted small">${esc(when(x))} · demandé par ${esc(x.organizer || '?')} · ${x.firstname || x.lastname ? 'personne : ' + esc(`${x.firstname} ${x.lastname}`.trim()) : 'personne à compléter'}${x.mail ? ' · ' + esc(x.mail) : ''}${x.pc ? ' · PC ' + esc(x.pc) : ''}${x.pc_model ? ' (' + esc(x.pc_model) + ')' : ''}${x.service ? ' · ' + esc(x.service) : ''}</span></span></label>`).join('')}</div>
       <div class="f-actions"><button type="button" class="btn ghost" id="agIgnore">Ne plus proposer les non cochés</button><button type="submit" class="btn primary" id="agGo">Importer la sélection</button></div></form>`
       : `<p>Aucun nouveau rendez-vous à importer.${r.known ? ` (${plural(r.known, 'rendez-vous déjà traité', 'rendez-vous déjà traités')})` : ''}</p>`}

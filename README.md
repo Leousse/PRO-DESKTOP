@@ -180,3 +180,10 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Corriger la ligne** (ou **Corriger toutes les lignes**) : remplace le nom, le mail, l'ID, le PC, le modèle et le service d'une ligne déjà importée par ce que le rendez-vous indique maintenant. Utile pour les lignes importées avant que le corps du rendez-vous soit lu (mauvais nom/prénom).
 - **Remettre dans la liste** : un rendez-vous ignoré, ou dont la ligne a été supprimée, redevient proposé à l'import.
 - La fenêtre de lecture passe à 30 jours en arrière (au lieu de 7) pour retrouver les rendez-vous plus anciens.
+
+## Version 0.15.7 : archivage automatique des migrations passées
+
+- La page **Migrations hors siège** n'affiche plus par défaut que ce qui est à suivre : les lignes sans date, celles à venir, celles de la semaine dernière (à partir du lundi), et toute ligne plus ancienne **qui n'est pas terminée** (elle reste visible pour ne pas être oubliée).
+- Une ligne dont l'intervention date d'avant la semaine dernière **et dont « Windows 11 » est sur OK** est archivée : elle disparaît de la vue par défaut mais reste dans la base. Le menu de vue propose « Archivées (passées et terminées) » et « Toutes les lignes ».
+- Les compteurs en haut de page ne comptent que les lignes à suivre ; le sous-titre indique combien sont archivées.
+- La fenêtre « RDV de l'agenda » lit la semaine dernière (à partir du lundi) et les 60 prochains jours.

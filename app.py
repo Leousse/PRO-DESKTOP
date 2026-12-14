@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.6"
+VERSION = "0.15.7"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1370,7 +1370,7 @@ def mig_scan():
         raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda et Obsidian ».")
     if not _lines(st["mig_organizers"]):
         raise ApiError(400, "Indique d'abord les personnes qui te demandent des migrations (Paramètres, « Rendez-vous de migration »).")
-    ag = get_agenda(st["agenda_source"], st["ics_path"], -30, 60, tuple(_lines(st["mig_keywords"])))
+    ag = get_agenda(st["agenda_source"], st["ics_path"], -(date.today().weekday() + 7), 60, tuple(_lines(st["mig_keywords"])))
     found, others = mig_candidates(ag["events"], st)
     with tx() as con:
         seen = {r["key"]: r["status"] for r in con.execute("SELECT key, status FROM mig_seen")}
