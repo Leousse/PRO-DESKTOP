@@ -173,3 +173,10 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Tes propres rendez-vous ne sont plus listés un par un : une simple ligne indique combien sont ignorés.
 - Les rendez-vous des organisateurs absents de ta liste sont **regroupés par organisateur** (nom tel que lu dans Outlook, nombre de rendez-vous, exemples d'objets) avec un bouton **« Ajouter à ma liste »** : un clic, et la fenêtre se met à jour avec les rendez-vous de cette personne.
 - Le nom de la personne est mieux deviné dans l'objet quand il suit ou précède un tiret (« Migration Office 365 ONLY - DUPONT Jean », « DESSET Stéphanie - Migration Windows 11 »).
+
+## Version 0.15.6 : rendez-vous déjà traités
+
+- La fenêtre « RDV de l'agenda » détaille maintenant les **rendez-vous déjà traités** (importés ou écartés auparavant), qui ne reviennent plus dans la liste des nouveaux : pour chacun, l'état (ligne importée, ignoré, ou importé puis ligne supprimée) et ce que dit le rendez-vous aujourd'hui.
+- **Corriger la ligne** (ou **Corriger toutes les lignes**) : remplace le nom, le mail, l'ID, le PC, le modèle et le service d'une ligne déjà importée par ce que le rendez-vous indique maintenant. Utile pour les lignes importées avant que le corps du rendez-vous soit lu (mauvais nom/prénom).
+- **Remettre dans la liste** : un rendez-vous ignoré, ou dont la ligne a été supprimée, redevient proposé à l'import.
+- La fenêtre de lecture passe à 30 jours en arrière (au lieu de 7) pour retrouver les rendez-vous plus anciens.

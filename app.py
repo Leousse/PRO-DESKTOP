@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.5"
+VERSION = "0.15.6"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1370,11 +1370,52 @@ def mig_scan():
         raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda et Obsidian ».")
     if not _lines(st["mig_organizers"]):
         raise ApiError(400, "Indique d'abord les personnes qui te demandent des migrations (Paramètres, « Rendez-vous de migration »).")
-    ag = get_agenda(st["agenda_source"], st["ics_path"], -7, 60, tuple(_lines(st["mig_keywords"])))
+    ag = get_agenda(st["agenda_source"], st["ics_path"], -30, 60, tuple(_lines(st["mig_keywords"])))
     found, others = mig_candidates(ag["events"], st)
     with tx() as con:
-        seen = {r["key"] for r in con.execute("SELECT key FROM mig_seen")}
-    return st, [f for f in found if f["key"] not in seen], [f for f in found if f["key"] in seen], others
+        seen = {r["key"]: r["status"] for r in con.execute("SELECT key, status FROM mig_seen")}
+        rows = {r["src_key"]: dict(r) for r in con.execute("SELECT * FROM migs WHERE src_key != ''")}
+    known = []
+    for f in found:
+        if f["key"] in seen:
+            row = rows.get(f["key"])
+            known.append({**f, "status": seen[f["key"]], "mig_id": row["id"] if row else None,
+                          "row_name": f"{row['firstname']} {row['lastname']}".strip() if row else "",
+                          "differs": bool(row and any(f[k] and f[k] != row[k] for k in ("firstname", "lastname", "mail", "uid", "pc", "pc_model", "service")))})
+    return st, [f for f in found if f["key"] not in seen], known, others
+
+
+def mig_restore(keys):
+    """Remet des rendez-vous ignorés (ou dont la ligne a été supprimée) dans la liste des nouveaux."""
+    _st, _new, known, _others = mig_scan()
+    ok = [f["key"] for f in known if f["key"] in set(keys or []) and (f["status"] == "ignored" or f["mig_id"] is None)]
+    with tx() as con:
+        for k in ok:
+            con.execute("DELETE FROM mig_seen WHERE key = ?", (k,))
+    return {"restored": len(ok)}
+
+
+def mig_refresh(keys):
+    """Réécrit nom, mail, ID, PC, modèle et service des lignes importées avec ce que dit le rendez-vous aujourd'hui."""
+    _st, _new, known, _others = mig_scan()
+    want = set(keys or [])
+    n = 0
+    with tx() as con:
+        for f in known:
+            if f["mig_id"] is None or not f["differs"] or (want and f["key"] not in want):
+                continue
+            sets = {k: f[k] for k in ("firstname", "lastname", "mail", "uid", "pc", "pc_model", "service") if f[k]}
+            if "firstname" in sets or "lastname" in sets:
+                sets.setdefault("firstname", f["firstname"])
+                sets.setdefault("lastname", f["lastname"])
+            if f.get("extras"):
+                old = con.execute("SELECT note FROM migs WHERE id = ?", (f["mig_id"],)).fetchone()["note"] or ""
+                add = [x for x in f["extras"] if x not in old]
+                if add:
+                    sets["note"] = (old + "\n" + "\n".join(add)).strip()[:3000]
+            con.execute(f"UPDATE migs SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", [*sets.values(), f["mig_id"]])
+            n += 1
+    return {"updated": n}
 
 
 def mig_import(keys, ignore):
@@ -2603,7 +2644,14 @@ class Handler(BaseHTTPRequestHandler):
                         g["titles"].append(o["title"])
                 return self._json(200, {"new": new, "known": len(known), "mine_count": sum(1 for x in others if x.get("mine")),
                                         "others_count": sum(g["count"] for g in groups.values()),
-                                        "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15]})
+                                        "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15],
+                                        "known_list": sorted(known, key=lambda x: x["start"])[:40]})
+
+            case ("POST", ["migs", "agenda", "restore"]):
+                return self._json(200, mig_restore(body.get("keys")))
+
+            case ("POST", ["migs", "agenda", "refresh"]):
+                return self._json(200, mig_refresh(body.get("keys")))
 
             case ("POST", ["migs", "agenda"]):
                 return self._json(200, mig_import(body.get("keys"), body.get("ignore")))

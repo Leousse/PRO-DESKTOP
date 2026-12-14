@@ -2333,11 +2333,12 @@ async function openMigAgenda() {
   try { r = await api('migs/agenda'); } catch (e) { $('#agBody').innerHTML = `<p class="hint">${esc(e.message || String(e))}</p><div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>`; return; }
   const when = (x) => `${fmtDay(parseISO(x.start.slice(0, 10)), { weekday: 'short', day: 'numeric', month: 'short' })}${x.allday ? '' : ' à ' + frHour(x.start.slice(11, 16))}`;
   $('#agBody').innerHTML = `
-    <p class="hint">Rendez-vous des 7 derniers et des 60 prochains jours dont l'objet contient un mot-clé et dont l'organisateur est dans ta liste. Rien n'est modifié dans Outlook.</p>
+    <p class="hint">Rendez-vous des 30 derniers et des 60 prochains jours dont l'objet contient un mot-clé et dont l'organisateur est dans ta liste. Rien n'est modifié dans Outlook.</p>
     ${r.new.length ? `<form id="agForm"><div class="mail-who ag-list">${r.new.map((x) => `<label class="check"><input type="checkbox" data-key="${x.key}" checked> <span><b>${esc(x.title)}</b><br><span class="muted small">${esc(when(x))} · demandé par ${esc(x.organizer || '?')} · ${x.firstname || x.lastname ? 'personne : ' + esc(`${x.firstname} ${x.lastname}`.trim()) : 'personne à compléter'}${x.mail ? ' · ' + esc(x.mail) : ''}${x.pc ? ' · PC ' + esc(x.pc) : ''}${x.pc_model ? ' (' + esc(x.pc_model) + ')' : ''}${x.service ? ' · ' + esc(x.service) : ''}</span></span></label>`).join('')}</div>
       <div class="f-actions"><button type="button" class="btn ghost" id="agIgnore">Ne plus proposer les non cochés</button><button type="submit" class="btn primary" id="agGo">Importer la sélection</button></div></form>`
       : `<p>Aucun nouveau rendez-vous à importer.${r.known ? ` (${plural(r.known, 'rendez-vous déjà traité', 'rendez-vous déjà traités')})` : ''}</p>`}
     ${r.mine_count ? `<p class="muted small">${plural(r.mine_count, 'rendez-vous', 'rendez-vous')} de migration organisé${r.mine_count > 1 ? 's' : ''} par toi : ignoré${r.mine_count > 1 ? 's' : ''} (ils relèvent de ton fichier Avancement).</p>` : ''}
+    ${r.known_list.length ? `<details class="ag-others"${r.known_list.some((x) => x.differs || x.status === 'ignored' || x.mig_id === null) ? ' open' : ''}><summary>${plural(r.known_list.length, 'rendez-vous déjà traité', 'rendez-vous déjà traités')} (importés ou écartés auparavant)</summary><ul class="ag-orgs">${r.known_list.map((x) => `<li><span><b>${esc(x.title)}</b> <span class="muted small">· ${esc(fmtDay(parseISO(x.start.slice(0, 10)), { day: 'numeric', month: 'short' }))} · ${x.status === 'ignored' ? 'ignoré' : x.mig_id === null ? 'importé puis ligne supprimée' : 'ligne « ' + esc(x.row_name || '?') + ' »'}${x.differs ? ` · le rendez-vous indique « ${esc(`${x.firstname} ${x.lastname}`.trim() || x.pc || '?')} »` : ''}</span></span>${x.differs ? `<button type="button" class="btn ghost small" data-ag-fix="${x.key}">Corriger la ligne</button>` : (x.status === 'ignored' || x.mig_id === null) ? `<button type="button" class="btn ghost small" data-ag-restore="${x.key}">Remettre dans la liste</button>` : ''}</li>`).join('')}</ul>${r.known_list.some((x) => x.differs) ? '<p class="muted small">« Corriger » remplace le nom, le mail, l\'ID, le PC, le modèle et le service de la ligne par ce que dit le rendez-vous.</p>' : ''}${r.known_list.filter((x) => x.differs).length > 1 ? '<div class="f-actions"><button type="button" class="btn primary small" data-ag-fix="">Corriger toutes les lignes</button></div>' : ''}</details>` : ''}
     ${r.orgs.length ? `<details class="ag-others" open><summary>${plural(r.others_count, 'rendez-vous', 'rendez-vous')} avec un mot-clé d'organisateurs absents de ta liste</summary><ul class="ag-orgs">${r.orgs.map((g) => `<li><span><b>${esc(g.organizer)}</b> <span class="muted small">· ${plural(g.count, 'rendez-vous', 'rendez-vous')} (${esc(g.titles.join(' ; '))}${g.count > g.titles.length ? '…' : ''})</span></span><button type="button" class="btn ghost small" data-ag-add="${esc(g.organizer)}">Ajouter à ma liste</button></li>`).join('')}</ul></details>` : ''}
     ${r.new.length ? '' : '<div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>'}`;
   $$('#agBody [data-ag-add]').forEach((b) => b.addEventListener('click', async () => {
@@ -2346,6 +2347,12 @@ async function openMigAgenda() {
       S.settings = await api('settings', { method: 'PUT', body: { mig_organizers: (cur ? cur + '\n' : '') + b.dataset.agAdd } });
       toast(`« ${b.dataset.agAdd} » ajouté à ta liste`, 'ok'); S.migAgendaAt = 0; openMigAgenda();
     } catch (e) { fail(e); }
+  }));
+  $$('#agBody [data-ag-fix]').forEach((b) => b.addEventListener('click', async () => {
+    try { const d = await api('migs/agenda/refresh', { method: 'POST', body: { keys: b.dataset.agFix ? [b.dataset.agFix] : [] } }); toast(`${plural(d.updated, 'ligne')} corrigée${d.updated > 1 ? 's' : ''}`, 'ok'); await loadMigs(); openMigAgenda(); } catch (e) { fail(e); }
+  }));
+  $$('#agBody [data-ag-restore]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('migs/agenda/restore', { method: 'POST', body: { keys: [b.dataset.agRestore] } }); S.migAgendaAt = 0; openMigAgenda(); } catch (e) { fail(e); }
   }));
   const f = $('#agForm');
   if (!f) return;
