@@ -145,3 +145,7 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - **Bandeau** « N nouveaux rendez-vous détectés » sur la page Migrations, puis fenêtre pour cocher ce qu'on importe. « Ne plus proposer les non cochés » écarte définitivement ceux qui ne sont pas des migrations. Option **import automatique** dans les Paramètres.
 - Bouton **RDV de l'agenda** : montre ce qui serait importé, et aussi les rendez-vous qui contiennent un mot-clé mais viennent d'un autre organisateur (utile pour compléter ta liste).
 - Un rendez-vous n'est jamais importé deux fois, et une ligne supprimée ne revient pas. Rien n'est écrit dans Outlook (lecture seule).
+
+## Version 0.15.1
+
+- Correction : l'erreur « 'str' object has no attribute 'get' » dans « RDV de l'agenda » avec Outlook classique (PowerShell tronquait la liste des participants). La lecture est aussi devenue tolérante : si une liste de participants est illisible, le rendez-vous est quand même détecté, le nom étant alors deviné dans l'objet.

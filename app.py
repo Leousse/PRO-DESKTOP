@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1117,7 +1117,7 @@ foreach ($i in $items.Restrict($f)) {
   }
   $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att) }
 }
-ConvertTo-Json -InputObject @($out) -Compress
+ConvertTo-Json -InputObject @($out) -Compress -Depth 6
 """
 
 
@@ -1140,7 +1140,12 @@ def agenda_outlook(back, fwd, kws=()):
         raise ApiError(400, f"Lecture d'Outlook impossible. {hint} ({err[0][:200] if err else 'erreur inconnue'})".strip())
     out = (r.stdout or "").strip()
     data = json.loads(out) if out else []
-    return data if isinstance(data, list) else [data]
+    data = data if isinstance(data, list) else [data]
+    for e in data:
+        if isinstance(e, dict):
+            att = e.get("attendees")
+            e["attendees"] = [x for x in (att if isinstance(att, list) else [att]) if isinstance(x, dict)]
+    return data
 
 
 def _ics_unfold(txt):
@@ -1259,6 +1264,8 @@ def mig_candidates(events, st):
         key = hashlib.sha1(f"{e['start']}|{nt}|{_norm(org)}".encode()).hexdigest()[:16]
         cands = []
         for a in e.get("attendees") or []:
+            if not isinstance(a, dict):   # export PowerShell tronqué : on ignore plutôt que planter
+                continue
             an = _norm(a.get("name"))
             if (org and an == _norm(org)) or (me and me in an) or (orgm and (a.get("mail") or "").lower() == orgm.lower()):
                 continue
