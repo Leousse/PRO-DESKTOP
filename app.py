@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.3"
+VERSION = "0.15.4"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1091,6 +1091,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $o = New-Object -ComObject Outlook.Application
 $cal = $o.GetNamespace('MAPI').GetDefaultFolder(9)
+$meName = ''
+try { $meName = [string]$o.Session.CurrentUser.Name } catch { }
 $items = $cal.Items
 $items.IncludeRecurrences = $true
 $items.Sort('[Start]')
@@ -1104,6 +1106,8 @@ foreach ($i in $items.Restrict($f)) {
   if ($i.Sensitivity -ge 2) { $subj = 'Privé' }
   $org = ''; $orgm = ''; $att = @(); $bd = ''
   if ($subj -ne 'Privé') { try { $org = [string]$i.Organizer } catch { } }
+  $mine = $false
+  try { $mine = ($i.MeetingStatus -eq 1) -or ($org -ne '' -and $org -eq $meName) } catch { }
   $hit = $false
   if ($subj -ne 'Privé') { foreach ($k in $kw) { if ($subj -like ('*' + $k + '*')) { $hit = $true; break } } }
   if ($hit) {
@@ -1116,7 +1120,7 @@ foreach ($i in $items.Restrict($f)) {
       if ($att.Count -ge 20) { break }
     }
   }
-  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att); body = $bd }
+  $out += [pscustomobject]@{ title = [string]$subj; start = $i.Start.ToString('yyyy-MM-ddTHH:mm'); end = $i.End.ToString('yyyy-MM-ddTHH:mm'); allday = [bool]$i.AllDayEvent; location = [string]$i.Location; busy = [int]$i.BusyStatus; organizer = $org; organizer_mail = $orgm; attendees = @($att); body = $bd; mine = [bool]$mine }
 }
 ConvertTo-Json -InputObject @($out) -Compress -Depth 6
 """
@@ -1287,9 +1291,24 @@ def parse_body(body):
     return found, extras
 
 
+def _tokens(v):
+    return re.findall(r"[a-z0-9]+", _norm(v))
+
+
+def _same_person(entry, org, orgm):
+    """« Paul Martin » correspond à « MARTIN Paul » et à « Martin, Paul » : on compare les mots, pas leur ordre."""
+    e = _norm(entry)
+    if not e:
+        return False
+    if "@" in e:
+        return e == _norm(orgm) or e == _norm(org)
+    et, ot = set(_tokens(e)), set(_tokens(org))
+    return bool(et) and et <= ot and (len(et) >= 2 or len(next(iter(et))) >= 3)
+
+
 def mig_candidates(events, st):
     """Rendez-vous dont l'objet contient un mot-cle ET dont l'organisateur est dans la liste. Retourne (retenus, autres)."""
-    orgs = [_norm(x) for x in _lines(st["mig_organizers"])]
+    orgs = _lines(st["mig_organizers"])
     kws = [_norm(x) for x in _lines(st["mig_keywords"])]
     me = _norm(st["my_name"])
     found, others = [], []
@@ -1299,8 +1318,10 @@ def mig_candidates(events, st):
         if title == "Privé" or not kws or not any(k in nt for k in kws):
             continue
         org, orgm = e.get("organizer") or "", e.get("organizer_mail") or ""
-        ho = _norm(f"{org} {orgm}")
-        if not any(o in ho for o in orgs):
+        if e.get("mine") or _same_person(st["my_name"], org, orgm):   # un rendez-vous que tu as organisé toi-même
+            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "mine": True})
+            continue
+        if not any(_same_person(o, org, orgm) for o in orgs):
             others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"]})
             continue
         key = hashlib.sha1(f"{e['start']}|{nt}|{_norm(org)}".encode()).hexdigest()[:16]

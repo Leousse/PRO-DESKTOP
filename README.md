@@ -161,3 +161,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Pour les migrations détectées dans l'agenda, l'appli lit maintenant le **corps du rendez-vous** : les lignes « Libellé : valeur » (la valeur peut aussi être sur la ligne suivante). « Nom/Prénom : DURAND Marie » donne le nom et le prénom (le nom en premier ; les mots en MAJUSCULES sont pris pour le nom). Sont reconnus : Nom/Prénom, Nom, Prénom, Mail, ID, PC (ou Poste), Modèle, Service.
 - Priorité pour la personne : le corps du rendez-vous, puis l'unique participant, puis l'objet. Les autres lignes du corps (téléphone, site…) sont gardées dans la note de la ligne.
 - La fenêtre « RDV de l'agenda » affiche ce qui a été trouvé (personne, mail, PC, modèle, service) avant l'import.
+
+## Version 0.15.4 : détection plus fiable
+
+- Les rendez-vous que **tu as organisés toi-même** ne sont jamais proposés (Outlook indique si tu es l'organisateur, et « Ton nom » est aussi comparé), même si ton nom ressemble à une entrée de ta liste. Ils apparaissent seulement dans la liste « non retenus », marqués « organisé par toi ».
+- Les noms de ta liste sont comparés **mot par mot, sans tenir compte de l'ordre** : « Paul Martin » correspond à « MARTIN Paul » et à « Martin, Paul », mais plus à « Paul Martinez » (avant, une simple ressemblance suffisait). Une adresse mail doit correspondre exactement.
+- La liste « non retenus » de la fenêtre « RDV de l'agenda » montre le nom de l'organisateur **tel que lu dans Outlook**, pour le recopier dans ta liste.
