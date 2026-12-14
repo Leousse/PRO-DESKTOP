@@ -2337,8 +2337,16 @@ async function openMigAgenda() {
     ${r.new.length ? `<form id="agForm"><div class="mail-who ag-list">${r.new.map((x) => `<label class="check"><input type="checkbox" data-key="${x.key}" checked> <span><b>${esc(x.title)}</b><br><span class="muted small">${esc(when(x))} · demandé par ${esc(x.organizer || '?')} · ${x.firstname || x.lastname ? 'personne : ' + esc(`${x.firstname} ${x.lastname}`.trim()) : 'personne à compléter'}${x.mail ? ' · ' + esc(x.mail) : ''}${x.pc ? ' · PC ' + esc(x.pc) : ''}${x.pc_model ? ' (' + esc(x.pc_model) + ')' : ''}${x.service ? ' · ' + esc(x.service) : ''}</span></span></label>`).join('')}</div>
       <div class="f-actions"><button type="button" class="btn ghost" id="agIgnore">Ne plus proposer les non cochés</button><button type="submit" class="btn primary" id="agGo">Importer la sélection</button></div></form>`
       : `<p>Aucun nouveau rendez-vous à importer.${r.known ? ` (${plural(r.known, 'rendez-vous déjà traité', 'rendez-vous déjà traités')})` : ''}</p>`}
-    ${r.others_count ? `<details class="ag-others"><summary>${plural(r.others_count, 'rendez-vous', 'rendez-vous')} avec un mot-clé mais non retenus</summary><ul>${r.others.map((x) => `<li>${esc(x.title)} <span class="muted small">· ${x.mine ? 'organisé par toi (ignoré)' : 'organisateur lu : « ' + esc(x.organizer) + ' »'}</span></li>`).join('')}</ul><p class="muted small">Si l'un d'eux est une migration à toi de suivre, recopie son organisateur tel qu'il est lu ci-dessus dans Paramètres, onglet Migrations.</p></details>` : ''}
+    ${r.mine_count ? `<p class="muted small">${plural(r.mine_count, 'rendez-vous', 'rendez-vous')} de migration organisé${r.mine_count > 1 ? 's' : ''} par toi : ignoré${r.mine_count > 1 ? 's' : ''} (ils relèvent de ton fichier Avancement).</p>` : ''}
+    ${r.orgs.length ? `<details class="ag-others" open><summary>${plural(r.others_count, 'rendez-vous', 'rendez-vous')} avec un mot-clé d'organisateurs absents de ta liste</summary><ul class="ag-orgs">${r.orgs.map((g) => `<li><span><b>${esc(g.organizer)}</b> <span class="muted small">· ${plural(g.count, 'rendez-vous', 'rendez-vous')} (${esc(g.titles.join(' ; '))}${g.count > g.titles.length ? '…' : ''})</span></span><button type="button" class="btn ghost small" data-ag-add="${esc(g.organizer)}">Ajouter à ma liste</button></li>`).join('')}</ul></details>` : ''}
     ${r.new.length ? '' : '<div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>'}`;
+  $$('#agBody [data-ag-add]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const cur = (S.settings.mig_organizers || '').trim();
+      S.settings = await api('settings', { method: 'PUT', body: { mig_organizers: (cur ? cur + '\n' : '') + b.dataset.agAdd } });
+      toast(`« ${b.dataset.agAdd} » ajouté à ta liste`, 'ok'); S.migAgendaAt = 0; openMigAgenda();
+    } catch (e) { fail(e); }
+  }));
   const f = $('#agForm');
   if (!f) return;
   const split = () => ({ keys: $$('#agForm [data-key]:checked').map((i) => i.dataset.key), ignore: $$('#agForm [data-key]:not(:checked)').map((i) => i.dataset.key) });

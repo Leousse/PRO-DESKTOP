@@ -167,3 +167,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Les rendez-vous que **tu as organisés toi-même** ne sont jamais proposés (Outlook indique si tu es l'organisateur, et « Ton nom » est aussi comparé), même si ton nom ressemble à une entrée de ta liste. Ils apparaissent seulement dans la liste « non retenus », marqués « organisé par toi ».
 - Les noms de ta liste sont comparés **mot par mot, sans tenir compte de l'ordre** : « Paul Martin » correspond à « MARTIN Paul » et à « Martin, Paul », mais plus à « Paul Martinez » (avant, une simple ressemblance suffisait). Une adresse mail doit correspondre exactement.
 - La liste « non retenus » de la fenêtre « RDV de l'agenda » montre le nom de l'organisateur **tel que lu dans Outlook**, pour le recopier dans ta liste.
+
+## Version 0.15.5 : fenêtre « RDV de l'agenda » plus claire
+
+- Tes propres rendez-vous ne sont plus listés un par un : une simple ligne indique combien sont ignorés.
+- Les rendez-vous des organisateurs absents de ta liste sont **regroupés par organisateur** (nom tel que lu dans Outlook, nombre de rendez-vous, exemples d'objets) avec un bouton **« Ajouter à ma liste »** : un clic, et la fenêtre se met à jour avec les rendez-vous de cette personne.
+- Le nom de la personne est mieux deviné dans l'objet quand il suit ou précède un tiret (« Migration Office 365 ONLY - DUPONT Jean », « DESSET Stéphanie - Migration Windows 11 »).

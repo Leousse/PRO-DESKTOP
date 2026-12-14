@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.4"
+VERSION = "0.15.5"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1342,7 +1342,9 @@ def mig_candidates(events, st):
         elif who:
             first, last = parse_person(who["name"])
         else:   # pas de participant unique : on essaie de retrouver le nom dans l'objet ("W11 Durand")
-            rest = title
+            segs = re.split(r"\s+[-–:|]\s+", title)
+            clean = [x for x in segs if not any(k in _norm(x) for k in kws)]
+            rest = clean[0] if len(segs) > 1 and len(clean) == 1 else title   # « Migration Office 365 - DUPONT Jean » ou « DUPONT Jean - Migration W11 »
             for k in _lines(st["mig_keywords"]) + ["windows", "poste", "pc", "rdv", "de", "du", "la", "le", "pour", "11"]:
                 rest = re.sub(r"(?<!\w)" + re.escape(k) + r"(?!\w)", " ", rest, flags=re.I)
             rest = re.sub(r"[-–:|/_,]+", " ", rest).strip()
@@ -2593,7 +2595,15 @@ class Handler(BaseHTTPRequestHandler):
 
             case ("GET", ["migs", "agenda"]):
                 _st, new, known, others = mig_scan()
-                return self._json(200, {"new": new, "known": len(known), "others": others[:20], "others_count": len(others)})
+                groups = {}
+                for o in (x for x in others if not x.get("mine")):
+                    g = groups.setdefault(o["organizer"], {"organizer": o["organizer"], "count": 0, "titles": []})
+                    g["count"] += 1
+                    if len(g["titles"]) < 3:
+                        g["titles"].append(o["title"])
+                return self._json(200, {"new": new, "known": len(known), "mine_count": sum(1 for x in others if x.get("mine")),
+                                        "others_count": sum(g["count"] for g in groups.values()),
+                                        "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15]})
 
             case ("POST", ["migs", "agenda"]):
                 return self._json(200, mig_import(body.get("keys"), body.get("ignore")))
