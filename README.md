@@ -149,3 +149,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 ## Version 0.15.1
 
 - Correction : l'erreur « 'str' object has no attribute 'get' » dans « RDV de l'agenda » avec Outlook classique (PowerShell tronquait la liste des participants). La lecture est aussi devenue tolérante : si une liste de participants est illisible, le rendez-vous est quand même détecté, le nom étant alors deviné dans l'objet.
+
+## Version 0.15.2 : paramètres en onglets
+
+- La page **Paramètres** est rangée en 6 onglets : **Temps de travail** (objectifs, jours travaillés, journée type), **Modules**, **Équipe et services** (collègues, services de la DSI, modèles de tâches), **Agenda et notes** (agenda, export Obsidian), **Migrations** (ton nom, mail de disponibilités, rendez-vous, détection dans l'agenda) et **Mise à jour et données**.
+- Un seul bouton « Enregistrer » (toujours visible en bas) enregistre les réglages de tous les onglets ensemble. L'onglet Migrations n'apparaît que si le module est activé.
+- Aucun réglage n'a changé : seul l'emplacement des champs est différent.

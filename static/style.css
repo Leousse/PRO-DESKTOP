@@ -840,3 +840,12 @@ select.st.st-na { color: var(--muted); background: var(--surface-3); font-style:
 #agForm label.check input { width: auto; flex: none; margin: 3px 0 0; }
 #settingsForm label.check { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; cursor: pointer; }
 #settingsForm label.check input { width: auto; flex: none; margin: 0; }
+
+/* v0.15.2 : paramètres organisés en onglets */
+.set-tabs { display: flex; gap: 4px; flex-wrap: wrap; max-width: 760px; margin: 0 0 16px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.set-tab { height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
+.set-tab:hover { background: var(--surface-2); color: var(--text); }
+.set-tab.on { background: var(--accent-soft); color: var(--accent); }
+.set-panel[hidden], #settingsForm[hidden] { display: none !important; }
+.set-panel > h3 + h4 { margin-top: 12px; }
+.set-save { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 14px; max-width: 760px; padding: 12px 0; background: linear-gradient(to top, var(--bg) 70%, transparent); }

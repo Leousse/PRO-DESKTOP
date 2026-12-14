@@ -165,12 +165,16 @@
 <!-- ================================================= PARAMETRES -->
     <section class="page" id="page-parametres">
       <header class="page-head"><div><h1>Paramètres</h1><p class="sub" id="versionLabel"></p></div></header>
-      <form class="card form-card" id="settingsForm">
-        <h3>Temps de travail</h3>
+      <div class="set-tabs" id="setTabs" role="group" aria-label="Rubriques des paramètres"></div>
+      <form id="settingsForm">
+        <div class="card form-card set-panel" data-tab="temps">
+          <h3>Temps de travail</h3>
         <div class="f-row">
           <label>Objectif hebdomadaire (h)<input type="number" name="weekly_target" step="0.25" min="1" max="80" required></label>
           <label>Objectif journalier (h)<input type="number" name="daily_target" step="0.25" min="1" max="24" required></label>
         </div>
+        <h4>Jours travaillés</h4>
+        <div class="day-pick" id="dayPick"></div>
         <h4>Journée type</h4>
         <p class="hint">Utilisée par le bouton « Journée type » pour remplir une journée en un clic : début du matin, fin de l'après-midi, et le midi est l'écart entre les deux plages. Les pauses courtes (2 × 5 min, soit 10) s'ajoutent toutes seules.</p>
         <div class="f-row one"><label>Pauses courtes par journée complète (min)<input type="number" name="short_breaks_min" min="0" max="120" step="5"></label></div>
@@ -180,49 +184,64 @@
           <label>Après-midi, début<input type="time" name="a_start"></label>
           <label>Après-midi, fin<input type="time" name="a_end"></label>
         </div>
-        <h4>Modèles de tâches</h4>
-        <p class="hint">Des tâches toutes prêtes (avec leur checklist) à choisir dans « Nouvelle tâche ».</p>
-        <div id="tplList" class="tpl-list"></div>
-        <h4>Équipe</h4>
+        </div>
+        <div class="card form-card set-panel" data-tab="modules" hidden>
+          <h3>Modules</h3>
+
+        <p class="hint">Choisis ce que tu veux voir dans le menu et sur l'accueil. Tes données ne sont jamais supprimées quand tu masques un module.</p>
+        <div id="modPick" class="mod-pick"></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="redoSetup">Relancer l'assistant de démarrage</button></div>
+        </div>
+        <div class="card form-card set-panel" data-tab="equipe" hidden>
+          <h3>Équipe et services</h3>
+        <h4>Collègues</h4>
         <p class="hint">Les collègues à qui tu peux assigner des tâches (un nom par ligne). Ils sont aussi ajoutés automatiquement quand tu tapes un nouveau nom dans une tâche. Ça reste un simple repère sur ton tableau : rien n'est envoyé à personne.</p>
         <div class="f-row one"><label>Collègues<textarea name="colleagues" rows="4" placeholder="Prénom Nom&#10;Prénom Nom"></textarea></label></div>
-        <h4>Agenda et Obsidian</h4>
-        <p class="hint">Affiche tes rendez-vous sur l'accueil (lecture seule, rien n'est modifié dans Outlook) et exporte tes notes, ton journal et tes journées en fichiers Markdown dans ton coffre Obsidian.</p>
-        <div class="f-row"><label>Source de l'agenda
-          <select name="agenda_source"><option value="off">Désactivé</option><option value="outlook">Outlook classique installé sur ce PC</option><option value="ics">Fichier .ics exporté</option></select></label>
-          <label>Chemin du fichier .ics (si choisi)<input name="ics_path" placeholder="C:\Users\moi\Documents\calendrier.ics" autocomplete="off"></label></div>
-        <div class="f-row one"><button type="button" class="btn ghost" id="agendaTest">Tester l'agenda</button><span class="muted small" id="agendaTestRes"></span></div>
-        <div class="f-row one"><label>Dossier de ton coffre Obsidian<input name="obsidian_path" placeholder="C:\Users\moi\Documents\MonCoffre" autocomplete="off"></label></div>
-        <div class="f-row one"><button type="button" class="btn ghost" id="obsExport">Exporter vers Obsidian maintenant</button><span class="muted small" id="obsRes"></span></div>
-        <h4>Mails et rendez-vous (Migrations)</h4>
-        <p class="hint">Les mails sont toujours créés en <b>brouillon</b> dans Outlook : tu les relis puis tu cliques sur Envoyer toi-même. Variables possibles : <code>{{prenom}}</code> <code>{{nom}}</code> <code>{{mail}}</code> <code>{{id}}</code> <code>{{pc}}</code> <code>{{modele_pc}}</code> <code>{{date}}</code> <code>{{heure}}</code> <code>{{technicien}}</code> <code>{{service}}</code> <code>{{semaine}}</code> <code>{{moi}}</code>.</p>
-        <div class="f-row"><label>Ton nom (pour {{moi}})<input name="my_name" autocomplete="off" placeholder="Prénom Nom"></label>
-          <label>Ta cheffe, en copie (Cc)<input name="mail_cc" autocomplete="off" placeholder="prenom.nom@entreprise.fr"></label></div>
-        <div class="f-row one"><label>Pièce jointe du mail de disponibilité (chemin complet, un par ligne)<textarea name="mail_attach" rows="2" placeholder="C:\Users\moi\Documents\Infos migration.pdf"></textarea></label></div>
-        <div class="f-row one"><label>Mail « disponibilités » : objet<input name="tpl_dispo_subject" autocomplete="off"></label></div>
-        <div class="f-row one"><label>Mail « disponibilités » : texte<textarea name="tpl_dispo_body" rows="7"></textarea></label></div>
-        <div class="f-row one"><label>Rendez-vous : objet<input name="tpl_rdv_subject" autocomplete="off"></label></div>
-        <div class="f-row one"><label>Rendez-vous : texte de l'invitation<textarea name="tpl_rdv_body" rows="7"></textarea></label></div>
-        <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
-          <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
-        <h4>Rendez-vous de migration (agenda)</h4>
-        <p class="hint">Les rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés <b>et</b> dont l'organisateur est dans la liste sont proposés comme migrations hors siège (date et heure reprises). Nécessite l'agenda activé ci-dessus. Renseigne aussi « Ton nom » plus haut pour que tu ne sois pas pris pour la personne concernée.</p>
-        <div class="f-row one"><label>Qui te demande des migrations (nom ou adresse mail, un par ligne)<textarea name="mig_organizers" rows="3" placeholder="Paul Martin&#10;prenom.nom@entreprise.fr"></textarea></label></div>
-        <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>
-        <label class="check"><input type="checkbox" name="mig_auto_import"> Importer automatiquement les nouveaux rendez-vous détectés (sinon un bandeau te les propose)</label>
         <h4>Services de la DSI</h4>
         <p class="hint">Crée tes services et place-y les personnes que tu veux (choisies parmi tes collègues ci-dessus, enregistre d'abord les nouveaux noms). Ensuite tu peux dire qu'une tâche ou un projet est « avec » tel service. Le filtre d'un service montre aussi les tâches de ses membres.</p>
         <div id="svcList" class="svc-list"></div>
         <div class="f-row one"><button type="button" class="btn ghost" id="svcAdd">+ Ajouter un service</button></div>
-        <h4>Jours travaillés</h4>
-        <div class="day-pick" id="dayPick"></div>
-        <h4>Modules</h4>
-        <p class="hint">Choisis ce que tu veux voir dans le menu et sur l'accueil. Tes données ne sont jamais supprimées quand tu masques un module.</p>
-        <div id="modPick" class="mod-pick"></div>
-        <div class="f-row one"><button type="button" class="btn ghost" id="redoSetup">Relancer l'assistant de démarrage</button></div>
-        <div class="f-actions"><button class="btn primary" type="submit">Enregistrer</button></div>
+        <h4>Modèles de tâches</h4>
+        <p class="hint">Des tâches toutes prêtes (avec leur checklist) à choisir dans « Nouvelle tâche ».</p>
+        <div id="tplList" class="tpl-list"></div>
+        </div>
+        <div class="card form-card set-panel" data-tab="agenda" hidden>
+          <h3>Agenda et notes</h3>
+        <h4>Agenda (rendez-vous sur l'accueil)</h4>
+        <p class="hint">Affiche tes rendez-vous sur l'accueil (lecture seule, rien n'est modifié dans Outlook). Sert aussi à détecter les migrations hors siège (onglet Migrations).</p>
+        <div class="f-row"><label>Source de l'agenda
+          <select name="agenda_source"><option value="off">Désactivé</option><option value="outlook">Outlook classique installé sur ce PC</option><option value="ics">Fichier .ics exporté</option></select></label>
+          <label>Chemin du fichier .ics (si choisi)<input name="ics_path" placeholder="C:\Users\moi\Documents\calendrier.ics" autocomplete="off"></label></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="agendaTest">Tester l'agenda</button><span class="muted small" id="agendaTestRes"></span></div>
+        <h4>Export vers Obsidian</h4>
+        <p class="hint">Exporte tes notes, ton journal et tes journées en fichiers Markdown dans ton coffre Obsidian.</p>
+        <div class="f-row one"><label>Dossier de ton coffre Obsidian<input name="obsidian_path" placeholder="C:\Users\moi\Documents\MonCoffre" autocomplete="off"></label></div>
+        <div class="f-row one"><button type="button" class="btn ghost" id="obsExport">Exporter vers Obsidian maintenant</button><span class="muted small" id="obsRes"></span></div>
+        </div>
+        <div class="card form-card set-panel" data-tab="migrations" hidden>
+          <h3>Migrations hors siège</h3>
+        <h4>Toi</h4>
+        <div class="f-row"><label>Ton nom (pour {{moi}})<input name="my_name" autocomplete="off" placeholder="Prénom Nom"></label>
+          <label>Ta cheffe, en copie (Cc)<input name="mail_cc" autocomplete="off" placeholder="prenom.nom@entreprise.fr"></label></div>
+        <h4>Mail « demander les disponibilités »</h4>
+        <p class="hint">Les mails sont toujours créés en <b>brouillon</b> dans Outlook : tu les relis puis tu cliques sur Envoyer toi-même. Variables possibles : <code>{{prenom}}</code> <code>{{nom}}</code> <code>{{mail}}</code> <code>{{id}}</code> <code>{{pc}}</code> <code>{{modele_pc}}</code> <code>{{date}}</code> <code>{{heure}}</code> <code>{{technicien}}</code> <code>{{service}}</code> <code>{{semaine}}</code> <code>{{moi}}</code>.</p>
+        <div class="f-row one"><label>Pièce jointe du mail de disponibilité (chemin complet, un par ligne)<textarea name="mail_attach" rows="2" placeholder="C:\Users\moi\Documents\Infos migration.pdf"></textarea></label></div>
+        <div class="f-row one"><label>Mail « disponibilités » : objet<input name="tpl_dispo_subject" autocomplete="off"></label></div>
+        <div class="f-row one"><label>Mail « disponibilités » : texte<textarea name="tpl_dispo_body" rows="7"></textarea></label></div>
+        <h4>Rendez-vous (invitation Outlook)</h4>
+        <div class="f-row one"><label>Rendez-vous : objet<input name="tpl_rdv_subject" autocomplete="off"></label></div>
+        <div class="f-row one"><label>Rendez-vous : texte de l'invitation<textarea name="tpl_rdv_body" rows="7"></textarea></label></div>
+        <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
+          <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
+        <h4>Détection des migrations dans ton agenda</h4>
+        <p class="hint">Les rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés <b>et</b> dont l'organisateur est dans la liste sont proposés comme migrations hors siège (date et heure reprises). Nécessite l'agenda activé (onglet « Agenda et notes »). Renseigne aussi « Ton nom » en haut de cet onglet pour que tu ne sois pas pris pour la personne concernée.</p>
+        <div class="f-row one"><label>Qui te demande des migrations (nom ou adresse mail, un par ligne)<textarea name="mig_organizers" rows="3" placeholder="Paul Martin&#10;prenom.nom@entreprise.fr"></textarea></label></div>
+        <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>
+        <label class="check"><input type="checkbox" name="mig_auto_import"> Importer automatiquement les nouveaux rendez-vous détectés (sinon un bandeau te les propose)</label>
+        </div>
+        <div class="set-save"><button class="btn primary" type="submit">Enregistrer</button><span class="muted small">Les réglages de tous les onglets sont enregistrés ensemble.</span></div>
       </form>
-
+      <div class="set-panel" data-tab="systeme" hidden>
       <div class="card form-card">
         <div class="card-head"><h3>Mise à jour</h3><span class="muted small" id="updateRepo"></span></div>
         <div id="updateStatus" class="update-status"><p class="hint">Vérifie si une nouvelle version a été publiée sur GitHub. Tes données et ton <code>config.json</code> ne sont jamais touchés, et l'ancienne version est gardée dans <code>anciennes_versions</code>.</p></div>
@@ -245,6 +264,7 @@
           <button class="btn ghost" type="button" id="backupBtn"><i data-icon="save"></i>Sauvegarder maintenant</button>
           <button class="btn danger" type="button" id="shutdownBtn"><i data-icon="power"></i>Arrêter le serveur</button>
         </div>
+      </div>
       </div>
     </section>
   </main>

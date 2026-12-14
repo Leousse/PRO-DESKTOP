@@ -1479,9 +1479,19 @@ function renderTplList() {
     : '<p class="muted small">Aucun modèle pour l\'instant. Dans le formulaire d\'une tâche, le bouton « Enregistrer comme modèle » en crée un.</p>';
 }
 
+const SET_TABS = [['temps', 'Temps de travail'], ['modules', 'Modules'], ['equipe', 'Équipe et services'], ['agenda', 'Agenda et notes'], ['migrations', 'Migrations'], ['systeme', 'Mise à jour et données']];
+function setTab(name) {
+  const tabs = SET_TABS.filter(([k]) => k !== 'migrations' || modOn('migrations'));
+  if (!tabs.some(([k]) => k === name)) name = tabs[0][0];
+  S.setTab = name;
+  $('#setTabs').innerHTML = tabs.map(([k, l]) => `<button type="button" class="set-tab${k === name ? ' on' : ''}" data-set-tab="${k}" aria-current="${k === name}">${l}</button>`).join('');
+  $$('#page-parametres .set-panel').forEach((el) => { el.hidden = el.dataset.tab !== name; });
+  $('#settingsForm').hidden = name === 'systeme';   // l'onglet Mise à jour n'a rien à enregistrer
+}
 function renderSettings() {
   const f = $('#settingsForm');
   const s = S.settings;
+  setTab(S.setTab || 'temps');
   f.weekly_target.value = s.weekly_target;
   f.daily_target.value = s.daily_target;
   f.short_breaks_min.value = s.short_breaks_min;
@@ -2030,6 +2040,8 @@ function bindAv() {
     if (ev.target.closest('[data-mig-new]')) return openMigForm();
     if (ev.target.closest('[data-mig-import]')) return openMigImport();
     if (ev.target.closest('[data-mig-ping]')) return migPing(ev.target.closest('[data-mig-ping]'));
+    const stab = ev.target.closest('[data-set-tab]');
+    if (stab) return setTab(stab.dataset.setTab);
     if (ev.target.closest('[data-mig-mail]')) return openMigMail();
     if (ev.target.closest('[data-mig-agenda]')) return openMigAgenda();
     const mr = ev.target.closest('[data-mig-rdv]');
