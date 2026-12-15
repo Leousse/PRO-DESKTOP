@@ -187,3 +187,8 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Une ligne dont l'intervention date d'avant la semaine dernière **et dont « Windows 11 » est sur OK** est archivée : elle disparaît de la vue par défaut mais reste dans la base. Le menu de vue propose « Archivées (passées et terminées) » et « Toutes les lignes ».
 - Les compteurs en haut de page ne comptent que les lignes à suivre ; le sous-titre indique combien sont archivées.
 - La fenêtre « RDV de l'agenda » lit la semaine dernière (à partir du lundi) et les 60 prochains jours.
+
+## Version 0.15.8 : archivage par la date seule
+
+- Toute ligne dont l'intervention date d'**avant la semaine dernière** (lundi) est archivée, **même si Windows 11 n'est pas sur OK**. Vue par défaut = semaine dernière + à venir + lignes sans date.
+- Les lignes archivées restent dans la base : menu de vue « Archivées (avant la semaine dernière) » ou « Toutes les lignes ».

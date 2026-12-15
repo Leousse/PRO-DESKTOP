@@ -2157,7 +2157,7 @@ function migSelect(m, k) {
   return `<select class="st ${migStClass(m[k])}" data-mig-state="${k}" data-id="${m.id}" aria-label="${esc(k)}">${MIG_STATES.map((s) => `<option value="${s}"${m[k] === s ? ' selected' : ''}>${s || '—'}</option>`).join('')}</select>`;
 }
 const migStart = () => { const t = new Date(); t.setHours(0, 0, 0, 0); return iso(addDays(t, -((t.getDay() + 6) % 7) - 7)); };   // lundi de la semaine dernière
-const migArchived = (m) => !!m.interv_date && m.interv_date < migStart() && m.w11 === 'OK';                                   // passée et Windows 11 terminé
+const migArchived = (m) => !!m.interv_date && m.interv_date < migStart();                                                        // intervention avant la semaine dernière
 function migsFiltered() {
   const { q, tech, view } = S.migF, needle = normS(q), soon = in7();
   return (S.migs || []).filter((m) => {
@@ -2186,7 +2186,7 @@ function renderMigs() {
   $('#migFilters').innerHTML = `<input type="search" data-mig-f="q" placeholder="Rechercher (nom, PC, mail, ID…)" value="${esc(S.migF.q)}">
     <select data-mig-f="service"><option value="">Tous les services</option>${migServices().map((t) => `<option${S.migF.service === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <select data-mig-f="tech"><option value="">Tous les techniciens</option>${techs.map((t) => `<option${S.migF.tech === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
-    <select data-mig-f="view">${[['', 'À suivre (semaine dernière et à venir)'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer'], ['archive', 'Archivées (passées et terminées)'], ['all', 'Toutes les lignes']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    <select data-mig-f="view">${[['', 'À suivre (semaine dernière et à venir)'], ['open', 'Pas terminées'], ['soon', 'Intervention dans 7 jours'], ['follow', 'À contacter / relancer'], ['archive', 'Archivées (avant la semaine dernière)'], ['all', 'Toutes les lignes']].map(([v, l]) => `<option value="${v}"${S.migF.view === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   if (hadFocus) { const n = $('[data-mig-f=q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   if (!all.length) { $('#migTable').innerHTML = '<div class="empty-mini">Aucune migration pour l\'instant. Clique sur « Nouvelle ligne » ou « Importer depuis Excel ».</div>'; return; }
   $('#migTable').innerHTML = `<table class="mig-table"><thead><tr><th>Personne</th><th>Service</th><th>PC</th><th>Intervention</th><th>Technicien</th>${MIG_FOLLOW.concat(MIG_STEPS).map(([, l]) => `<th>${esc(l)}</th>`).join('')}<th>Avancement</th><th></th></tr></thead>
