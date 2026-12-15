@@ -210,3 +210,10 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 
 - Dans la fenêtre « RDV de l'agenda » (quand un classeur siège est indiqué), le bloc **« Tester la lecture du classeur siège »** cherche un nom et montre les lignes trouvées (feuille, numéro de ligne, cellules) ainsi que le nombre de feuilles et de lignes lues. Cela permet de voir comment un nom est écrit dans le fichier quand un RDV du siège remonte quand même.
 - Une feuille illisible (feuille graphique…) est sautée au lieu de bloquer toute la lecture.
+
+## Version 0.17.0 : une seule règle pour les migrations hors siège
+
+- Un rendez-vous de l'agenda dont l'objet contient un mot-clé **et dont la personne ne figure pas dans le classeur siège (siegev2)** est proposé comme migration hors siège. Peu importe qui l'a créé.
+- La liste « Qui te demande des migrations » disparaît, ainsi que « Ajouter à ma liste » et les compteurs « organisé par toi ». Le classeur siège devient **obligatoire** pour la détection : s'il est introuvable ou verrouillé, la fenêtre affiche l'erreur au lieu de deviner.
+- Paramètres, onglet Migrations : classeur siège, feuille, mots-clés, import automatique.
+- La fenêtre « RDV de l'agenda » montre les nouveaux rendez-vous, le nombre de rendez-vous du siège ignorés, ceux déjà dans le tableau, les « déjà traités » et le test de lecture du classeur.

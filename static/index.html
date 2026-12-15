@@ -233,14 +233,11 @@
         <div class="f-row one"><label>Rendez-vous : texte de l'invitation<textarea name="tpl_rdv_body" rows="7"></textarea></label></div>
         <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
           <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
-        <h4>Détection des migrations dans ton agenda</h4>
-        <p class="hint">Les rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés <b>et</b> dont l'organisateur est dans la liste sont proposés comme migrations hors siège (date et heure reprises). Nécessite l'agenda activé (onglet « Agenda et notes »). Renseigne aussi « Ton nom » en haut de cet onglet pour que tu ne sois pas pris pour la personne concernée.</p>
-        <div class="f-row one"><label>Qui te demande des migrations (nom ou adresse mail, un par ligne)<textarea name="mig_organizers" rows="3" placeholder="Paul Martin&#10;prenom.nom@entreprise.fr"></textarea></label></div>
-        <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>
-        <h4>Tes propres rendez-vous : siège ou hors siège ?</h4>
-        <p class="hint">Tes rendez-vous siège et hors siège ont le même objet et le même texte. Indique ton classeur des migrations siège (siegev2) : un rendez-vous que tu as organisé et dont la personne <b>figure</b> dans ce classeur est ignoré (siège) ; sinon il est proposé comme migration hors siège. Le fichier est seulement lu (copie), jamais modifié, et peut rester ouvert. Laisse vide pour ignorer tous tes propres rendez-vous.</p>
-        <div class="f-row"><label>Chemin du classeur siège (.xlsx / .xlsm)<input name="mig_siege_path" autocomplete="off" placeholder="\\\\serveur\\partage\\siegev2.xlsm" ></label>
+        <h4>Détection des migrations hors siège dans ton agenda</h4>
+        <p class="hint">Une seule règle : un rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés, <b>et dont la personne ne figure pas dans ton classeur siège (siegev2)</b>, est proposé comme migration hors siège (date et heure reprises). Peu importe qui a créé le rendez-vous. Nécessite l'agenda activé (onglet « Agenda et notes »). Le classeur est seulement lu (copie), jamais modifié, et peut rester ouvert.</p>
+        <div class="f-row"><label>Chemin du classeur siège (.xlsx / .xlsm)<input name="mig_siege_path" autocomplete="off" placeholder="W:\Dossier\siegev2.xlsm"></label>
           <label>Feuille (vide = toutes)<input name="mig_siege_sheet" autocomplete="off"></label></div>
+        <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>
         <label class="check"><input type="checkbox" name="mig_auto_import"> Importer automatiquement les nouveaux rendez-vous détectés (sinon un bandeau te les propose)</label>
         </div>
         <div class="set-save"><button class="btn primary" type="submit">Enregistrer</button><span class="muted small">Les réglages de tous les onglets sont enregistrés ensemble.</span></div>

@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.16.1"
+VERSION = "0.17.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1380,9 +1380,8 @@ def in_siege(rows, first, last, mail="", uid=""):
     return False
 
 
-def mig_candidates(events, st, siege=None):
-    """Rendez-vous dont l'objet contient un mot-cle ET dont l'organisateur est dans la liste. Retourne (retenus, autres)."""
-    orgs = _lines(st["mig_organizers"])
+def mig_candidates(events, st, siege):
+    """Rendez-vous dont l'objet contient un mot-cle ET dont la personne ne figure pas dans le classeur siege. Retourne (retenus, ecartes)."""
     kws = [_norm(x) for x in _lines(st["mig_keywords"])]
     me = _norm(st["my_name"])
     found, others = [], []
@@ -1392,13 +1391,6 @@ def mig_candidates(events, st, siege=None):
         if title == "Privé" or not kws or not any(k in nt for k in kws):
             continue
         org, orgm = e.get("organizer") or "", e.get("organizer_mail") or ""
-        mine = bool(e.get("mine") or _same_person(st["my_name"], org, orgm))   # un rendez-vous que tu as organisé toi-même
-        if mine and siege is None:   # pas de classeur siege : impossible de savoir s'il est siege ou hors siege
-            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "mine": True})
-            continue
-        if not mine and not any(_same_person(o, org, orgm) for o in orgs):
-            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"]})
-            continue
         key = hashlib.sha1(f"{e['start']}|{nt}|{_norm(org)}".encode()).hexdigest()[:16]
         cands = []
         for a in e.get("attendees") or []:
@@ -1427,8 +1419,8 @@ def mig_candidates(events, st, siege=None):
         mail = (bf.get("mail", ("", ""))[1] or "").strip()
         if not MAIL_RE.match(mail):
             mail = (who or {}).get("mail", "") if MAIL_RE.match((who or {}).get("mail", "")) else ""
-        if mine and (first or last or mail or bf.get("uid")) and in_siege(siege, first, last, mail, bf.get("uid", ("", ""))[1]):
-            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "mine": True, "siege": True})
+        if (first or last or mail or bf.get("uid")) and in_siege(siege, first, last, mail, bf.get("uid", ("", ""))[1]):
+            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "siege": True})
             continue
         found.append({"key": key, "title": title, "start": e["start"], "allday": bool(e.get("allday")), "organizer": org or orgm,
                       "firstname": first, "lastname": last, "mail": mail,
@@ -1446,15 +1438,10 @@ def mig_scan():
         st = _mig_settings(con)
     if st["agenda_source"] == "off":
         raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda et Obsidian ».")
-    if not _lines(st["mig_organizers"]):
-        raise ApiError(400, "Indique d'abord les personnes qui te demandent des migrations (Paramètres, « Rendez-vous de migration »).")
+    if not st["mig_siege_path"]:
+        raise ApiError(400, "Indique d'abord ton classeur des migrations siège (Paramètres, onglet « Migrations »), pour que l'appli sache quelles personnes sont du siège.")
     ag = get_agenda(st["agenda_source"], st["ics_path"], -(date.today().weekday() + 7), 60, tuple(_lines(st["mig_keywords"])))
-    siege, st["siege_error"] = None, ""
-    if st["mig_siege_path"]:
-        try:
-            siege = load_siege(st["mig_siege_path"], st["mig_siege_sheet"])
-        except ApiError as e:   # fichier absent ou verrouillé : on ne devine pas, tes propres rendez-vous restent écartés
-            st["siege_error"] = e.msg
+    siege = load_siege(st["mig_siege_path"], st["mig_siege_sheet"])   # introuvable ou verrouillé : erreur claire, on ne devine pas
     found, others = mig_candidates(ag["events"], st, siege)
     with tx() as con:
         seen = {r["key"]: r["status"] for r in con.execute("SELECT key, status FROM mig_seen")}
@@ -1468,7 +1455,7 @@ def mig_scan():
     already = [f for f in found if f["key"] not in seen and in_table(f)]
     found = [f for f in found if f not in already]
     for f in already:
-        others.append({"title": f["title"], "organizer": f["organizer"], "start": f["start"], "mine": True, "intable": True})
+        others.append({"title": f["title"], "organizer": f["organizer"], "start": f["start"], "intable": True})
     known = []
     for f in found:
         if f["key"] in seen:
@@ -2750,17 +2737,9 @@ class Handler(BaseHTTPRequestHandler):
 
             case ("GET", ["migs", "agenda"]):
                 _st, new, known, others = mig_scan()
-                groups = {}
-                for o in (x for x in others if not x.get("mine")):
-                    g = groups.setdefault(o["organizer"], {"organizer": o["organizer"], "count": 0, "titles": []})
-                    g["count"] += 1
-                    if len(g["titles"]) < 3:
-                        g["titles"].append(o["title"])
-                return self._json(200, {"new": new, "known": len(known), "mine_count": sum(1 for x in others if x.get("mine") and not x.get("siege") and not x.get("intable")),
-                                        "siege_count": sum(1 for x in others if x.get("siege")), "intable_count": sum(1 for x in others if x.get("intable")),
-                                        "siege_on": bool(_st["mig_siege_path"]), "siege_error": _st.get("siege_error", ""),
-                                        "others_count": sum(g["count"] for g in groups.values()),
-                                        "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15],
+                return self._json(200, {"new": new, "known": len(known),
+                                        "siege_count": sum(1 for x in others if x.get("siege")),
+                                        "intable_count": sum(1 for x in others if x.get("intable")),
                                         "known_list": sorted(known, key=lambda x: x["start"])[:40]})
 
             case ("GET", ["migs", "siege-test"]):
