@@ -2147,6 +2147,8 @@ const MIG_FOLLOW = [['contact', 'Contact'], ['relance', 'Relance']];
 const migStClass = (v) => 'st-' + (v ? v.toLowerCase().replace('/', '').replace(' ', '-') : 'vide');
 const migName = (m) => `${m.firstname} ${m.lastname}`.trim() || m.pc;
 const migProgress = (m) => MIG_STEPS.filter(([k]) => m[k] === 'OK' || m[k] === 'N/A').length;
+// Terminé = Windows 11 OK + 365 OK ou N/A + Intune OK (Teams, Exchange… ne comptent pas pour l'instant)
+const migDone = (m) => m.w11 === 'OK' && (m.m365 === 'OK' || m.m365 === 'N/A') && m.intune === 'OK';
 const in7 = () => iso(addDays(new Date(), 7));
 S.migF = { q: '', tech: '', view: '', service: '' };
 async function loadMigs() {
@@ -2165,7 +2167,7 @@ function migsFiltered() {
     if (view === 'archive' && !migArchived(m)) return false;
     if (tech && m.technician !== tech) return false;
     if (S.migF.service && m.service !== S.migF.service) return false;
-    if (view === 'open' && migProgress(m) === MIG_STEPS.length) return false;
+    if (view === 'open' && migDone(m)) return false;
     if (view === 'soon' && !(m.interv_date && m.interv_date >= todayISO() && m.interv_date <= soon)) return false;
     if (view === 'follow' && m.relance !== 'A FAIRE' && m.contact !== 'A FAIRE') return false;
     if (needle && !normS(`${m.firstname} ${m.lastname} ${m.pc} ${m.mail} ${m.uid} ${m.technician} ${m.pc_model} ${m.service}`).includes(needle)) return false;
@@ -2176,7 +2178,7 @@ function renderMigs() {
   const all = S.migs || [], rows = migsFiltered();
   const techs = [...new Set(all.map((m) => m.technician).filter(Boolean))].sort();
   const arch = all.filter(migArchived).length, live = all.filter((m) => !migArchived(m));
-  const done = live.filter((m) => migProgress(m) === MIG_STEPS.length).length;
+  const done = live.filter(migDone).length;
   const soon = live.filter((m) => m.interv_date && m.interv_date >= todayISO() && m.interv_date <= in7()).length;
   const follow = live.filter((m) => m.relance === 'A FAIRE' || m.contact === 'A FAIRE').length;
   $('#migSub').textContent = `${live.length} à suivre${arch ? ` · ${arch} archivée${arch > 1 ? 's' : ''} (menu « Archivées »)` : ''}`;

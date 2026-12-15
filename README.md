@@ -192,3 +192,8 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 
 - Toute ligne dont l'intervention date d'**avant la semaine dernière** (lundi) est archivée, **même si Windows 11 n'est pas sur OK**. Vue par défaut = semaine dernière + à venir + lignes sans date.
 - Les lignes archivées restent dans la base : menu de vue « Archivées (avant la semaine dernière) » ou « Toutes les lignes ».
+
+## Version 0.15.9 : définition de « terminé »
+
+- Une migration est **terminée** quand **Windows 11 = OK**, **365 = OK ou N/A** et **Intune = OK**. Teams et Exchange ne comptent plus pour l'instant.
+- Cela sert au compteur « Terminées » et à la vue « Pas terminées ». La colonne de progression (x/9) reste inchangée.
