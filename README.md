@@ -205,3 +205,8 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Un rendez-vous que **tu** as organisé est ignoré si la personne (nom + prénom, mail ou ID) figure dans ce classeur ; sinon il est proposé comme migration **hors siège**. Sans classeur indiqué, tes propres rendez-vous restent ignorés comme avant.
 - Pas de doublon : un rendez-vous dont la personne a déjà une ligne dans le tableau le même jour (saisie à la main ou créée par le bouton « RDV ») n'est pas reproposé.
 - Si le classeur est introuvable ou verrouillé, la fenêtre l'indique et tes propres rendez-vous sont ignorés le temps de réparer.
+
+## Version 0.16.1 : tester la lecture du classeur siège
+
+- Dans la fenêtre « RDV de l'agenda » (quand un classeur siège est indiqué), le bloc **« Tester la lecture du classeur siège »** cherche un nom et montre les lignes trouvées (feuille, numéro de ligne, cellules) ainsi que le nombre de feuilles et de lignes lues. Cela permet de voir comment un nom est écrit dans le fichier quand un RDV du siège remonte quand même.
+- Une feuille illisible (feuille graphique…) est sautée au lieu de bloquer toute la lecture.

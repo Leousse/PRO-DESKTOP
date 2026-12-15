@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1315,6 +1315,7 @@ def _same_person(entry, org, orgm):
 
 
 _SIEGE_CACHE = {}
+_SIEGE_RAW = []   # [infos, (feuille, ligne, valeurs)...] du dernier classeur siege lu
 
 
 def _sheet_names(path):
@@ -1342,15 +1343,23 @@ def load_siege(path, sheet):
     if key in _SIEGE_CACHE:
         return _SIEGE_CACHE[key]
     names = [sheet] if sheet else _sheet_names(path)
-    out = []
+    out, raw, skipped = [], [], []
     for nm in names:
-        rows = load_sheet_rows(path, nm)
-        for r in rows.values():
-            cells = [_norm(v) for v in r.values() if isinstance(v, str) and v.strip()]
-            if cells:
-                out.append(cells)
+        try:
+            rows = load_sheet_rows(path, nm)
+        except ApiError:
+            raise
+        except Exception:   # feuille graphique ou structure inhabituelle : on la saute
+            skipped.append(nm)
+            continue
+        for rn, r in sorted(rows.items()):
+            vals = [str(v).strip() for _c, v in sorted(r.items()) if str(v).strip()]
+            if vals:
+                out.append([_norm(v) for v in vals])
+                raw.append((nm, rn, vals))
     _SIEGE_CACHE.clear()
     _SIEGE_CACHE[key] = out
+    _SIEGE_RAW[:] = [{"sheets": len(names), "skipped": skipped, "rows": len(out)}] + raw
     return out
 
 
@@ -1468,6 +1477,26 @@ def mig_scan():
                           "row_name": f"{row['firstname']} {row['lastname']}".strip() if row else "",
                           "differs": bool(row and any(f[k] and f[k] != row[k] for k in ("firstname", "lastname", "mail", "uid", "pc", "pc_model", "service")))})
     return st, [f for f in found if f["key"] not in seen], known, others
+
+
+def siege_test(q):
+    """Cherche un texte dans le classeur siege et montre les lignes trouvees (pour comprendre pourquoi un nom n'est pas reconnu)."""
+    with tx() as con:
+        st = _mig_settings(con)
+    if not st["mig_siege_path"]:
+        raise ApiError(400, "Indique d'abord le chemin du classeur siège.")
+    load_siege(st["mig_siege_path"], st["mig_siege_sheet"])
+    info, raw = _SIEGE_RAW[0], _SIEGE_RAW[1:]
+    toks = _tokens(q)
+    hits = []
+    if toks:
+        for nm, rn, vals in raw:
+            line = set(_tokens(" ".join(vals)))
+            if all(t in line for t in toks):
+                hits.append({"sheet": nm, "row": rn, "cells": [v[:60] for v in vals[:10]]})
+                if len(hits) >= 8:
+                    break
+    return {"sheets": info["sheets"], "skipped": info["skipped"], "rows": info["rows"], "hits": hits}
 
 
 def mig_restore(keys):
@@ -2733,6 +2762,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "others_count": sum(g["count"] for g in groups.values()),
                                         "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15],
                                         "known_list": sorted(known, key=lambda x: x["start"])[:40]})
+
+            case ("GET", ["migs", "siege-test"]):
+                return self._json(200, siege_test((q.get("q") or [""])[0]))
 
             case ("POST", ["migs", "agenda", "restore"]):
                 return self._json(200, mig_restore(body.get("keys")))
