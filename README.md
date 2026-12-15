@@ -197,3 +197,11 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 
 - Une migration est **terminée** quand **Windows 11 = OK**, **365 = OK ou N/A** et **Intune = OK**. Teams et Exchange ne comptent plus pour l'instant.
 - Cela sert au compteur « Terminées » et à la vue « Pas terminées ». La colonne de progression (x/9) reste inchangée.
+
+## Version 0.16.0 : tes propres rendez-vous, siège ou hors siège
+
+- Tes rendez-vous siège et hors siège ont le même objet et le même texte. La différence : les personnes du siège sont dans ton classeur **siegev2**.
+- Nouveau réglage (Paramètres, onglet Migrations) : **chemin du classeur siège** (+ feuille, vide = toutes). Le fichier est seulement lu sur une copie, jamais modifié.
+- Un rendez-vous que **tu** as organisé est ignoré si la personne (nom + prénom, mail ou ID) figure dans ce classeur ; sinon il est proposé comme migration **hors siège**. Sans classeur indiqué, tes propres rendez-vous restent ignorés comme avant.
+- Pas de doublon : un rendez-vous dont la personne a déjà une ligne dans le tableau le même jour (saisie à la main ou créée par le bouton « RDV ») n'est pas reproposé.
+- Si le classeur est introuvable ou verrouillé, la fenêtre l'indique et tes propres rendez-vous sont ignorés le temps de réparer.

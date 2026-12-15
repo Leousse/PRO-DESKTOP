@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.15.9"
+VERSION = "0.16.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -76,6 +76,8 @@ MIG_AGENDA_DEFAULTS = {
     "mig_organizers": "",     # personnes dont les rendez-vous sont des migrations hors siege (nom ou mail, un par ligne)
     "mig_keywords": "migration\nwindows 11\nw11\nwin 11\nwin11",
     "mig_auto_import": "0",
+    "mig_siege_path": "",     # classeur des migrations SIEGE (siegev2) : une personne qui y figure n'est pas « hors siege »
+    "mig_siege_sheet": "",    # feuille a lire (vide = toutes les feuilles)
 }
 
 MAIL_DEFAULTS = {
@@ -321,6 +323,8 @@ def public_settings(con):
         "mig_organizers": get_setting(con, "mig_organizers") or "",
         "mig_keywords": get_setting(con, "mig_keywords") if get_setting(con, "mig_keywords") is not None else MIG_AGENDA_DEFAULTS["mig_keywords"],
         "mig_auto_import": get_setting(con, "mig_auto_import") == "1",
+        "mig_siege_path": get_setting(con, "mig_siege_path") or "",
+        "mig_siege_sheet": get_setting(con, "mig_siege_sheet") or "",
     }
 
 
@@ -557,6 +561,10 @@ def clean_settings(body):
     if "mig_keywords" in body:
         kws = [re.sub(r"[^\w .'-]", "", x).strip() for x in text(body["mig_keywords"], 1000).splitlines()]
         out["mig_keywords"] = "\n".join(x for x in kws if x)[:1000]
+    if "mig_siege_path" in body:
+        out["mig_siege_path"] = text(body["mig_siege_path"], 500).strip().strip('"')
+    if "mig_siege_sheet" in body:
+        out["mig_siege_sheet"] = text(body["mig_siege_sheet"], 120).strip()
     if "mig_auto_import" in body:
         out["mig_auto_import"] = "1" if body["mig_auto_import"] in (True, "1", 1, "true") else "0"
     if "rdv_minutes" in body:
@@ -1306,7 +1314,64 @@ def _same_person(entry, org, orgm):
     return bool(et) and et <= ot and (len(et) >= 2 or len(next(iter(et))) >= 3)
 
 
-def mig_candidates(events, st):
+_SIEGE_CACHE = {}
+
+
+def _sheet_names(path):
+    src = Path(path)
+    if not src.is_file():
+        raise ApiError(400, f"Fichier introuvable : {path}")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "copie.zip"
+        try:
+            shutil.copyfile(src, tmp)
+        except PermissionError:
+            raise ApiError(423, "Fichier verrouillé, réessaie dans un instant")
+        try:
+            with zipfile.ZipFile(tmp) as z:
+                return [x.get("name") for x in ET.fromstring(z.read("xl/workbook.xml")).find("m:sheets", XNS)]
+        except zipfile.BadZipFile:
+            raise ApiError(400, "Ce fichier n'est pas un classeur .xlsx/.xlsm")
+
+
+def load_siege(path, sheet):
+    """Classeur des migrations siege : retourne la liste des lignes (chacune = liste de textes normalises). Lecture seule."""
+    p = Path(path)
+    st = p.stat() if p.is_file() else None
+    key = (path, sheet, st.st_mtime_ns if st else 0, st.st_size if st else 0)
+    if key in _SIEGE_CACHE:
+        return _SIEGE_CACHE[key]
+    names = [sheet] if sheet else _sheet_names(path)
+    out = []
+    for nm in names:
+        rows = load_sheet_rows(path, nm)
+        for r in rows.values():
+            cells = [_norm(v) for v in r.values() if isinstance(v, str) and v.strip()]
+            if cells:
+                out.append(cells)
+    _SIEGE_CACHE.clear()
+    _SIEGE_CACHE[key] = out
+    return out
+
+
+def in_siege(rows, first, last, mail="", uid=""):
+    """True si la personne figure dans le classeur siege (meme cellule, ou nom et prenom dans deux cellules de la meme ligne)."""
+    f, l, m, u = _norm(first), _norm(last), _norm(mail), _norm(uid)
+    ft, lt = set(_tokens(f)), set(_tokens(l))
+    for cells in rows:
+        if (m and m in cells) or (u and len(u) >= 4 and u in cells):
+            return True
+        if ft and lt:
+            for c in cells:
+                ct = set(_tokens(c))
+                if ft <= ct and lt <= ct:
+                    return True
+            if f in cells and l in cells:
+                return True
+    return False
+
+
+def mig_candidates(events, st, siege=None):
     """Rendez-vous dont l'objet contient un mot-cle ET dont l'organisateur est dans la liste. Retourne (retenus, autres)."""
     orgs = _lines(st["mig_organizers"])
     kws = [_norm(x) for x in _lines(st["mig_keywords"])]
@@ -1318,10 +1383,11 @@ def mig_candidates(events, st):
         if title == "Privé" or not kws or not any(k in nt for k in kws):
             continue
         org, orgm = e.get("organizer") or "", e.get("organizer_mail") or ""
-        if e.get("mine") or _same_person(st["my_name"], org, orgm):   # un rendez-vous que tu as organisé toi-même
+        mine = bool(e.get("mine") or _same_person(st["my_name"], org, orgm))   # un rendez-vous que tu as organisé toi-même
+        if mine and siege is None:   # pas de classeur siege : impossible de savoir s'il est siege ou hors siege
             others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "mine": True})
             continue
-        if not any(_same_person(o, org, orgm) for o in orgs):
+        if not mine and not any(_same_person(o, org, orgm) for o in orgs):
             others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"]})
             continue
         key = hashlib.sha1(f"{e['start']}|{nt}|{_norm(org)}".encode()).hexdigest()[:16]
@@ -1352,6 +1418,9 @@ def mig_candidates(events, st):
         mail = (bf.get("mail", ("", ""))[1] or "").strip()
         if not MAIL_RE.match(mail):
             mail = (who or {}).get("mail", "") if MAIL_RE.match((who or {}).get("mail", "")) else ""
+        if mine and (first or last or mail or bf.get("uid")) and in_siege(siege, first, last, mail, bf.get("uid", ("", ""))[1]):
+            others.append({"title": title, "organizer": org or orgm or "(inconnu)", "start": e["start"], "mine": True, "siege": True})
+            continue
         found.append({"key": key, "title": title, "start": e["start"], "allday": bool(e.get("allday")), "organizer": org or orgm,
                       "firstname": first, "lastname": last, "mail": mail,
                       "pc": bf.get("pc", ("", ""))[1][:60], "pc_model": bf.get("pc_model", ("", ""))[1][:120],
@@ -1371,10 +1440,26 @@ def mig_scan():
     if not _lines(st["mig_organizers"]):
         raise ApiError(400, "Indique d'abord les personnes qui te demandent des migrations (Paramètres, « Rendez-vous de migration »).")
     ag = get_agenda(st["agenda_source"], st["ics_path"], -(date.today().weekday() + 7), 60, tuple(_lines(st["mig_keywords"])))
-    found, others = mig_candidates(ag["events"], st)
+    siege, st["siege_error"] = None, ""
+    if st["mig_siege_path"]:
+        try:
+            siege = load_siege(st["mig_siege_path"], st["mig_siege_sheet"])
+        except ApiError as e:   # fichier absent ou verrouillé : on ne devine pas, tes propres rendez-vous restent écartés
+            st["siege_error"] = e.msg
+    found, others = mig_candidates(ag["events"], st, siege)
     with tx() as con:
         seen = {r["key"]: r["status"] for r in con.execute("SELECT key, status FROM mig_seen")}
         rows = {r["src_key"]: dict(r) for r in con.execute("SELECT * FROM migs WHERE src_key != ''")}
+        manual = [dict(r) for r in con.execute("SELECT firstname, lastname, mail, interv_date FROM migs WHERE src_key = ''")]
+    def in_table(f):   # ligne déjà saisie à la main ou créée par le bouton « RDV » : pas de doublon
+        return any(r["interv_date"] == f["start"][:10] and (
+            (f["mail"] and f["mail"].lower() == (r["mail"] or "").lower())
+            or _same_person(f"{f['firstname']} {f['lastname']}", f"{r['firstname']} {r['lastname']}", r["mail"] or ""))
+            for r in manual if f["firstname"] or f["lastname"] or f["mail"])
+    already = [f for f in found if f["key"] not in seen and in_table(f)]
+    found = [f for f in found if f not in already]
+    for f in already:
+        others.append({"title": f["title"], "organizer": f["organizer"], "start": f["start"], "mine": True, "intable": True})
     known = []
     for f in found:
         if f["key"] in seen:
@@ -2642,7 +2727,9 @@ class Handler(BaseHTTPRequestHandler):
                     g["count"] += 1
                     if len(g["titles"]) < 3:
                         g["titles"].append(o["title"])
-                return self._json(200, {"new": new, "known": len(known), "mine_count": sum(1 for x in others if x.get("mine")),
+                return self._json(200, {"new": new, "known": len(known), "mine_count": sum(1 for x in others if x.get("mine") and not x.get("siege") and not x.get("intable")),
+                                        "siege_count": sum(1 for x in others if x.get("siege")), "intable_count": sum(1 for x in others if x.get("intable")),
+                                        "siege_on": bool(_st["mig_siege_path"]), "siege_error": _st.get("siege_error", ""),
                                         "others_count": sum(g["count"] for g in groups.values()),
                                         "orgs": sorted(groups.values(), key=lambda g: -g["count"])[:15],
                                         "known_list": sorted(known, key=lambda x: x["start"])[:40]})
