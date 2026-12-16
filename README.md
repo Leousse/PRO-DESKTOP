@@ -228,3 +228,7 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 
 - Le bouton **« Rapport par service »** quitte la page Migrations hors siège : il est maintenant sur la page **Avancement** du projet (migrations siège). Il lit le fichier Excel relié à ce projet (toutes ses feuilles), avec les mêmes règles qu'en 0.18.0 : Windows 11 = OK → faite, sinon on regarde la date (aujourd'hui / reportée au jj/mm / à replanifier), NON → échec.
 - Il ne dépend plus du réglage « classeur siège » de la détection d'agenda.
+
+## Version 0.18.2 : le rapport essaie les deux chemins
+
+- Le rapport par service lit d'abord le fichier relié à la fiche du projet ; s'il est introuvable, il essaie le classeur siège des Paramètres. Si aucun n'existe, l'erreur liste les chemins essayés, et la fenêtre indique le chemin réellement lu.

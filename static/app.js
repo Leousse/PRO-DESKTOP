@@ -2364,7 +2364,7 @@ async function openSiegeReport(service) {
       <div style="margin-top:12px">${details}${doneList}</div>
       <div class="f-actions"><button type="button" class="btn ghost" id="sgCopy">Copier le rapport</button></div>`;
   } else body = `<p class="muted">Choisis un service pour voir son rapport.</p>`;
-  $('#sgBody').innerHTML = `<label>Service<select id="sgSel">${opts}</select></label><p class="muted small">Lu dans « ${esc(r.file)} » (${plural(r.sheets_read, 'feuille', 'feuilles')}). Le fichier n'est jamais modifié.</p>${body}`;
+  $('#sgBody').innerHTML = `<label>Service<select id="sgSel">${opts}</select></label><p class="muted small">Lu dans « ${esc(r.path || r.file)} » (${plural(r.sheets_read, 'feuille', 'feuilles')}). Le fichier n'est jamais modifié.</p>${body}`;
   $('#sgSel').addEventListener('change', (ev) => openSiegeReport(ev.target.value));
   const cp = $('#sgCopy'); if (cp) cp.addEventListener('click', () => copyText(S.sgText, 'Rapport copié'));
 }

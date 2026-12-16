@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.18.1"
+VERSION = "0.18.2"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -2834,9 +2834,15 @@ class Handler(BaseHTTPRequestHandler):
                 pid = to_id(arg("project")) if arg("project") else None
                 with tx() as con:
                     cfg = avancement_source(con, pid)
-                if not cfg:
-                    raise ApiError(400, "Ce projet n'a pas de fichier Excel relié (fiche du projet, « Lien avec ton fichier Excel »).")
-                return self._json(200, siege_report(cfg[0], arg("service") or ""))
+                    sg = get_setting(con, "mig_siege_path") or ""
+                paths = [x.strip().strip('"') for x in ((cfg[0] if cfg else ""), sg) if x and x.strip()]
+                paths = list(dict.fromkeys(paths))
+                if not paths:
+                    raise ApiError(400, "Aucun fichier à lire : relie le fichier Excel au projet (fiche du projet) ou indique le classeur siège (Paramètres, onglet « Migrations »).")
+                ok = next((x for x in paths if Path(x).is_file()), None)
+                if not ok:
+                    raise ApiError(400, "Fichier introuvable. Chemins essayés : " + " | ".join(paths))
+                return self._json(200, {**siege_report(ok, arg("service") or ""), "path": ok})
 
             case ("GET", ["migs", "siege-test"]):
                 return self._json(200, siege_test((q.get("q") or [""])[0]))
