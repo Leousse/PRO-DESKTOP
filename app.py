@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.18.0"
+VERSION = "0.18.1"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1556,12 +1556,8 @@ def _sg_bucket(r, today):
     return "reporte" if r["date"] > today else "replanifier"
 
 
-def siege_report(service=""):
-    with tx() as con:
-        st = _mig_settings(con)
-    if not st["mig_siege_path"]:
-        raise ApiError(400, "Indique d'abord ton classeur siège (Paramètres, onglet « Migrations »).")
-    people, read, empty = read_siege_people(st["mig_siege_path"], st["mig_siege_sheet"])
+def siege_report(path, service=""):
+    people, read, empty = read_siege_people(path, "")
     today = date.today().isoformat()
     groups = {}
     for r in people:
@@ -1570,7 +1566,7 @@ def siege_report(service=""):
         g[b] += 1
         if b != "na":
             g["total"] += 1
-    out = {"today": today, "file": Path(st["mig_siege_path"]).name, "sheets_read": read, "sheets_empty": empty,
+    out = {"today": today, "file": Path(path).name, "sheets_read": read, "sheets_empty": empty,
            "services": sorted(groups.values(), key=lambda g: g["service"].lower()), "rows": []}
     if service:
         out["rows"] = [{**r, "bucket": _sg_bucket(r, today)} for r in people if r["service"] == service]
@@ -2834,8 +2830,13 @@ class Handler(BaseHTTPRequestHandler):
                                         "intable_count": sum(1 for x in others if x.get("intable")),
                                         "known_list": sorted(known, key=lambda x: x["start"])[:40]})
 
-            case ("GET", ["migs", "siege-report"]):
-                return self._json(200, siege_report((q.get("service") or [""])[0]))
+            case ("GET", ["avancement", "rapport"]):
+                pid = to_id(arg("project")) if arg("project") else None
+                with tx() as con:
+                    cfg = avancement_source(con, pid)
+                if not cfg:
+                    raise ApiError(400, "Ce projet n'a pas de fichier Excel relié (fiche du projet, « Lien avec ton fichier Excel »).")
+                return self._json(200, siege_report(cfg[0], arg("service") or ""))
 
             case ("GET", ["migs", "siege-test"]):
                 return self._json(200, siege_test((q.get("q") or [""])[0]))

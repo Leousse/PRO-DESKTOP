@@ -2044,7 +2044,7 @@ function bindAv() {
     if (stab) return setTab(stab.dataset.setTab);
     if (ev.target.closest('[data-mig-mail]')) return openMigMail();
     if (ev.target.closest('[data-mig-agenda]')) return openMigAgenda();
-    if (ev.target.closest('[data-mig-report]')) return openSiegeReport('');
+    if (ev.target.closest('[data-av-report]')) return openSiegeReport('');
     const mr = ev.target.closest('[data-mig-rdv]');
     if (mr) return openMigRdv((S.migs || []).find((x) => String(x.id) === mr.dataset.migRdv));
     const me = ev.target.closest('[data-mig-edit]');
@@ -2335,13 +2335,13 @@ async function migAgendaCheck() {
     b.innerHTML = r.new.length ? `<div class="mig-banner"><span><b>${plural(r.new.length, 'nouveau rendez-vous', 'nouveaux rendez-vous')}</b> de migration détecté${r.new.length > 1 ? 's' : ''} dans ton agenda.</span><button type="button" class="btn primary small" data-mig-agenda>Voir et importer</button></div>` : '';
   } catch (e) { /* silencieux : l'erreur s'affiche si tu ouvres « RDV de l'agenda » */ }
 }
-/* ---- Rapport siège par service : tout est lu dans le classeur siège (Windows 11 OK = fait, sinon on regarde la date) */
+/* ---- Rapport par service (migrations siège) : tout est lu dans le fichier du projet (Windows 11 OK = fait, sinon on regarde la date) */
 const SG_BUCKETS = [['fait', 'Faites', 'Windows 11 sur OK'], ['aujourdhui', "Prévues aujourd'hui", 'pas encore OK, date du jour'], ['reporte', 'Reportées / à venir', 'pas OK, date plus tard'],
   ['replanifier', 'À replanifier', 'pas OK, date dépassée'], ['echec', 'Échecs', 'Windows 11 sur NON'], ['sans_date', 'Sans date', 'pas OK, pas de date']];
 async function openSiegeReport(service) {
-  openModal(`<div class="modal-head"><h2>Rapport siège par service</h2></div><div id="sgBody"><p class="muted">Lecture du classeur siège…</p></div>`);
+  openModal(`<div class="modal-head"><h2>Rapport par service</h2></div><div id="sgBody"><p class="muted">Lecture du classeur siège…</p></div>`);
   let r;
-  try { r = await api('migs/siege-report' + (service ? '?service=' + encodeURIComponent(service) : '')); }
+  try { r = await api('avancement/rapport?' + (S.avProject ? `project=${S.avProject}&` : '') + (service ? 'service=' + encodeURIComponent(service) : '')); }
   catch (e) { $('#sgBody').innerHTML = `<p class="hint">${esc(e.message || String(e))}</p><div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>`; return; }
   const dfmt = (d) => d ? fmtDay(parseISO(d), { day: 'numeric', month: 'short' }) : '—';
   const g = r.services.find((x) => x.service === service);

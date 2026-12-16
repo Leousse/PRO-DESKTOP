@@ -223,3 +223,8 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - Nouveau bouton **« Rapport siège par service »** sur la page Migrations hors siège. Il lit le **classeur siège** déjà indiqué dans Paramètres (lecture seule, sur une copie) : dans chaque feuille, il repère les lignes d'en-têtes contenant « Windows 11 » et « Date d'intervention », puis lit les lignes en dessous. Le service est la colonne « Service » si elle existe, sinon le nom de la feuille.
 - Règle : **Windows 11 = OK** → faite ; **NON** → échec ; **N/A** → hors total ; sinon on regarde la date : aujourd'hui → prévue aujourd'hui, date plus tard → **reportée au jj/mm**, date dépassée → à replanifier, pas de date → sans date.
 - Le rapport affiche le total des postes, les tuiles par catégorie, une barre d'avancement, la liste des postes de chaque catégorie, et un bouton **Copier le rapport** (texte prêt à envoyer).
+
+## Version 0.18.1 : le rapport par service est pour les migrations siège
+
+- Le bouton **« Rapport par service »** quitte la page Migrations hors siège : il est maintenant sur la page **Avancement** du projet (migrations siège). Il lit le fichier Excel relié à ce projet (toutes ses feuilles), avec les mêmes règles qu'en 0.18.0 : Windows 11 = OK → faite, sinon on regarde la date (aujourd'hui / reportée au jj/mm / à replanifier), NON → échec.
+- Il ne dépend plus du réglage « classeur siège » de la détection d'agenda.
