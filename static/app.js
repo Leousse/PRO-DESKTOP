@@ -2044,6 +2044,7 @@ function bindAv() {
     if (stab) return setTab(stab.dataset.setTab);
     if (ev.target.closest('[data-mig-mail]')) return openMigMail();
     if (ev.target.closest('[data-mig-agenda]')) return openMigAgenda();
+    if (ev.target.closest('[data-mig-report]')) return openSiegeReport('');
     const mr = ev.target.closest('[data-mig-rdv]');
     if (mr) return openMigRdv((S.migs || []).find((x) => String(x.id) === mr.dataset.migRdv));
     const me = ev.target.closest('[data-mig-edit]');
@@ -2334,6 +2335,40 @@ async function migAgendaCheck() {
     b.innerHTML = r.new.length ? `<div class="mig-banner"><span><b>${plural(r.new.length, 'nouveau rendez-vous', 'nouveaux rendez-vous')}</b> de migration détecté${r.new.length > 1 ? 's' : ''} dans ton agenda.</span><button type="button" class="btn primary small" data-mig-agenda>Voir et importer</button></div>` : '';
   } catch (e) { /* silencieux : l'erreur s'affiche si tu ouvres « RDV de l'agenda » */ }
 }
+/* ---- Rapport siège par service : tout est lu dans le classeur siège (Windows 11 OK = fait, sinon on regarde la date) */
+const SG_BUCKETS = [['fait', 'Faites', 'Windows 11 sur OK'], ['aujourdhui', "Prévues aujourd'hui", 'pas encore OK, date du jour'], ['reporte', 'Reportées / à venir', 'pas OK, date plus tard'],
+  ['replanifier', 'À replanifier', 'pas OK, date dépassée'], ['echec', 'Échecs', 'Windows 11 sur NON'], ['sans_date', 'Sans date', 'pas OK, pas de date']];
+async function openSiegeReport(service) {
+  openModal(`<div class="modal-head"><h2>Rapport siège par service</h2></div><div id="sgBody"><p class="muted">Lecture du classeur siège…</p></div>`);
+  let r;
+  try { r = await api('migs/siege-report' + (service ? '?service=' + encodeURIComponent(service) : '')); }
+  catch (e) { $('#sgBody').innerHTML = `<p class="hint">${esc(e.message || String(e))}</p><div class="f-actions"><button type="button" class="btn ghost" data-close>Fermer</button></div>`; return; }
+  const dfmt = (d) => d ? fmtDay(parseISO(d), { day: 'numeric', month: 'short' }) : '—';
+  const g = r.services.find((x) => x.service === service);
+  const opts = `<option value="">Choisis un service…</option>` + r.services.map((x) => `<option value="${esc(x.service)}"${x.service === service ? ' selected' : ''}>${esc(x.service)} (${x.total})</option>`).join('');
+  let body = '';
+  if (!r.services.length) body = `<p class="hint">Aucun tableau reconnu dans « ${esc(r.file)} » (${plural(r.sheets_read, 'feuille lue', 'feuilles lues')}). Je cherche une ligne d'en-têtes avec « Windows 11 » et « Date d'intervention ».</p>`;
+  else if (g) {
+    const pctDone = g.total ? Math.round(g.fait / g.total * 100) : 0;
+    const tiles = [['Total des postes', g.total], ...SG_BUCKETS.filter(([k]) => g[k] || k === 'fait').map(([k, l, h]) => [l, g[k], h])];
+    const lines = [`Rapport migrations Windows 11 : ${g.service} (au ${dfmt(r.today)})`, `Total des postes : ${g.total}`, `Faites : ${g.fait} (${pctDone} %)`];
+    SG_BUCKETS.slice(1).forEach(([k, l]) => { if (g[k]) lines.push(`${l} : ${g[k]}`); });
+    const by = (k) => r.rows.filter((x) => x.bucket === k);
+    const detail = (k, l) => { const rows = by(k); if (!rows.length) return ''; rows.forEach((x) => lines.push(`- ${x.name || x.pc}${x.pc && x.name ? ' (' + x.pc + ')' : ''} : ${l.toLowerCase()}${x.date ? ' le ' + dfmt(x.date) : ''}`));
+      return `<details class="ag-others"${k === 'fait' ? '' : ' open'}><summary>${esc(l)} (${rows.length})</summary><ul class="ag-orgs">${rows.map((x) => `<li><span><b>${esc(x.name || x.pc)}</b> <span class="muted small">${x.pc && x.name ? '· ' + esc(x.pc) : ''}${x.tech ? ' · ' + esc(x.tech) : ''}${x.date ? ' · ' + (k === 'reporte' ? 'reporté au ' : '') + esc(dfmt(x.date)) : ''}</span></span></li>`).join('')}</ul></details>`; };
+    const details = SG_BUCKETS.slice(1).map(([k, l]) => detail(k, l)).join('');
+    const doneList = detail('fait', 'Faites');
+    S.sgText = lines.join('\n');
+    body = `<div class="mig-sum">${tiles.map(([l, v, h]) => `<div class="mig-stat"${h ? ` title="${esc(h)}"` : ''}><b>${v}</b><span>${esc(l)}</span></div>`).join('')}</div>
+      <div class="pp-label"><span>Avancement du service</span><b>${pctDone} %</b></div>${progressHTML(g.total ? g.fait / g.total : 0)}
+      <div style="margin-top:12px">${details}${doneList}</div>
+      <div class="f-actions"><button type="button" class="btn ghost" id="sgCopy">Copier le rapport</button></div>`;
+  } else body = `<p class="muted">Choisis un service pour voir son rapport.</p>`;
+  $('#sgBody').innerHTML = `<label>Service<select id="sgSel">${opts}</select></label><p class="muted small">Lu dans « ${esc(r.file)} » (${plural(r.sheets_read, 'feuille', 'feuilles')}). Le fichier n'est jamais modifié.</p>${body}`;
+  $('#sgSel').addEventListener('change', (ev) => openSiegeReport(ev.target.value));
+  const cp = $('#sgCopy'); if (cp) cp.addEventListener('click', () => copyText(S.sgText, 'Rapport copié'));
+}
+
 async function openMigAgenda() {
   openModal(`<div class="modal-head"><h2>RDV de l'agenda</h2></div><div id="agBody"><p class="muted">Lecture de ton agenda…</p></div>`);
   let r;

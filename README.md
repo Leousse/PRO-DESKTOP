@@ -217,3 +217,9 @@ Sur la page Avancement et sur l'accueil, le bouton « Vérifier les PC » teste 
 - La liste « Qui te demande des migrations » disparaît, ainsi que « Ajouter à ma liste » et les compteurs « organisé par toi ». Le classeur siège devient **obligatoire** pour la détection : s'il est introuvable ou verrouillé, la fenêtre affiche l'erreur au lieu de deviner.
 - Paramètres, onglet Migrations : classeur siège, feuille, mots-clés, import automatique.
 - La fenêtre « RDV de l'agenda » montre les nouveaux rendez-vous, le nombre de rendez-vous du siège ignorés, ceux déjà dans le tableau, les « déjà traités » et le test de lecture du classeur.
+
+## Version 0.18.0 : rapport siège par service
+
+- Nouveau bouton **« Rapport siège par service »** sur la page Migrations hors siège. Il lit le **classeur siège** déjà indiqué dans Paramètres (lecture seule, sur une copie) : dans chaque feuille, il repère les lignes d'en-têtes contenant « Windows 11 » et « Date d'intervention », puis lit les lignes en dessous. Le service est la colonne « Service » si elle existe, sinon le nom de la feuille.
+- Règle : **Windows 11 = OK** → faite ; **NON** → échec ; **N/A** → hors total ; sinon on regarde la date : aujourd'hui → prévue aujourd'hui, date plus tard → **reportée au jj/mm**, date dépassée → à replanifier, pas de date → sans date.
+- Le rapport affiche le total des postes, les tuiles par catégorie, une barre d'avancement, la liste des postes de chaque catégorie, et un bouton **Copier le rapport** (texte prêt à envoyer).

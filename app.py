@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -1486,6 +1486,98 @@ def siege_test(q):
     return {"sheets": info["sheets"], "skipped": info["skipped"], "rows": info["rows"], "hits": hits}
 
 
+_SG_ALIAS = {"w11": {"windows11", "win11", "w11"},
+             "date": {"datedintervention", "dateintervention", "dateinterv", "intervention", "datedeladeintervention"},
+             "service": {"service", "services"}, "last": {"nom"}, "first": {"prenom"}, "person": {"nomprenom", "prenomnom", "personne", "utilisateur"},
+             "pc": {"pc", "nomdepc", "poste", "nomdeposte", "nomdupc", "hostname"}, "tech": {"technicien"}}
+_SG_CACHE = {}
+
+
+def _sg_key(v):
+    return re.sub(r"[^a-z0-9]", "", _norm(v))
+
+
+def read_siege_people(path, sheet=""):
+    """Toutes les lignes « personne » du classeur siege : cherche les en-tetes (Windows 11 + Date d'intervention) dans chaque feuille.
+    Retourne (lignes, feuilles_lues, feuilles_sans_tableau). Lecture seule (copie)."""
+    p = Path(path)
+    st = p.stat() if p.is_file() else None
+    key = (path, sheet, st.st_mtime_ns if st else 0, st.st_size if st else 0)
+    if key in _SG_CACHE:
+        return _SG_CACHE[key]
+    people, read, empty = [], 0, []
+    for nm in ([sheet] if sheet else _sheet_names(path)):
+        try:
+            rows = load_sheet_rows(path, nm)
+        except ApiError:
+            raise
+        except Exception:
+            continue
+        read += 1
+        cols, n0 = None, len(people)
+        for rn in sorted(rows):
+            cells = rows[rn]
+            keys = {c: _sg_key(v) for c, v in cells.items()}
+            hdr = {}
+            for c, k in keys.items():
+                for f, names in _SG_ALIAS.items():
+                    if k in names and f not in hdr.values():
+                        hdr[c] = f
+            if "w11" in hdr.values() and "date" in hdr.values():   # nouvelle ligne d'en-tetes
+                cols = hdr
+                continue
+            if not cols:
+                continue
+            rec = {f: str(cells.get(c, "")).strip() for c, f in cols.items()}
+            who = " ".join(x for x in (rec.get("first", ""), rec.get("last", "")) if x) or rec.get("person", "")
+            if not who and not rec.get("pc"):
+                continue
+            people.append({"sheet": nm, "row": rn, "service": rec.get("service") or nm, "name": who, "pc": rec.get("pc", ""),
+                           "tech": rec.get("tech", ""), "w11": _norm(rec.get("w11", "")).upper(), "date": excel_date(rec.get("date")) or ""})
+        if len(people) == n0:
+            empty.append(nm)
+    _SG_CACHE.clear()
+    _SG_CACHE[key] = (people, read, empty)
+    return _SG_CACHE[key]
+
+
+def _sg_bucket(r, today):
+    w = r["w11"]
+    if w == "OK":
+        return "fait"
+    if w == "N/A":
+        return "na"
+    if w == "NON":
+        return "echec"
+    if not r["date"]:
+        return "sans_date"
+    if r["date"] == today:
+        return "aujourdhui"
+    return "reporte" if r["date"] > today else "replanifier"
+
+
+def siege_report(service=""):
+    with tx() as con:
+        st = _mig_settings(con)
+    if not st["mig_siege_path"]:
+        raise ApiError(400, "Indique d'abord ton classeur siège (Paramètres, onglet « Migrations »).")
+    people, read, empty = read_siege_people(st["mig_siege_path"], st["mig_siege_sheet"])
+    today = date.today().isoformat()
+    groups = {}
+    for r in people:
+        g = groups.setdefault(r["service"], {"service": r["service"], "total": 0, **{k: 0 for k in ("fait", "na", "echec", "sans_date", "aujourdhui", "reporte", "replanifier")}})
+        b = _sg_bucket(r, today)
+        g[b] += 1
+        if b != "na":
+            g["total"] += 1
+    out = {"today": today, "file": Path(st["mig_siege_path"]).name, "sheets_read": read, "sheets_empty": empty,
+           "services": sorted(groups.values(), key=lambda g: g["service"].lower()), "rows": []}
+    if service:
+        out["rows"] = [{**r, "bucket": _sg_bucket(r, today)} for r in people if r["service"] == service]
+        out["rows"].sort(key=lambda r: (r["date"] or "9999", r["name"].lower()))
+    return out
+
+
 def mig_restore(keys):
     """Remet des rendez-vous ignorés (ou dont la ligne a été supprimée) dans la liste des nouveaux."""
     _st, _new, known, _others = mig_scan()
@@ -2741,6 +2833,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "siege_count": sum(1 for x in others if x.get("siege")),
                                         "intable_count": sum(1 for x in others if x.get("intable")),
                                         "known_list": sorted(known, key=lambda x: x["start"])[:40]})
+
+            case ("GET", ["migs", "siege-report"]):
+                return self._json(200, siege_report((q.get("service") or [""])[0]))
 
             case ("GET", ["migs", "siege-test"]):
                 return self._json(200, siege_test((q.get("q") or [""])[0]))
