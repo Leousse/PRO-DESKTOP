@@ -1078,7 +1078,7 @@ function renderRdv() {
     ${r.upcoming ? `<p class="muted small">${plural(r.upcoming, 'autre RDV planifié')} après.</p>` : ''}`;
 }
 
-/* ================================================================ Agenda (Outlook / .ics) et Obsidian */
+/* ================================================================ Agenda (Outlook / .ics) */
 async function loadAgenda({ force = false } = {}) {
   if (S.settings?.agenda_source === 'off' || !S.settings) { S.agenda = null; return renderAgenda(); }
   if (S.agendaLoading || (!force && Date.now() - (S.agendaAt || 0) < 60000)) return;
@@ -1113,18 +1113,6 @@ async function agendaTest(b) {
   } catch (e) { out.textContent = e.msg || e.message; }
   b.disabled = false;
 }
-async function obsExport(btn, out) {
-  if (btn) btn.disabled = true;
-  try {
-    if (out) S.settings = await api('settings', { method: 'PUT', body: { obsidian_path: $('#settingsForm').obsidian_path.value } });
-    const r = await api('obsidian/export', { method: 'POST', body: {} });
-    const msg = `${r.files} fichiers écrits dans ${r.folder}`;
-    if (out) out.textContent = msg;
-    toast(msg, 'ok');
-  } catch (e) { if (out) out.textContent = ''; fail(e); }
-  if (btn) btn.disabled = false;
-}
-
 async function loadRdv({ force = false } = {}) {
   if (S.rdvLoading || (!force && Date.now() - S.rdvAt < 60000)) return;
   S.rdvLoading = true;
@@ -1479,7 +1467,7 @@ function renderTplList() {
     : '<p class="muted small">Aucun modèle pour l\'instant. Dans le formulaire d\'une tâche, le bouton « Enregistrer comme modèle » en crée un.</p>';
 }
 
-const SET_TABS = [['temps', 'Temps de travail'], ['modules', 'Modules'], ['equipe', 'Équipe et services'], ['agenda', 'Agenda et notes'], ['migrations', 'Migrations'], ['systeme', 'Mise à jour et données']];
+const SET_TABS = [['temps', 'Temps de travail'], ['modules', 'Modules'], ['equipe', 'Équipe et services'], ['agenda', 'Agenda'], ['migrations', 'Migrations'], ['systeme', 'Mise à jour et données']];
 function setTab(name) {
   const tabs = SET_TABS.filter(([k]) => k !== 'migrations' || modOn('migrations'));
   if (!tabs.some(([k]) => k === name)) name = tabs[0][0];
@@ -1499,7 +1487,6 @@ function renderSettings() {
   f.colleagues.value = (s.colleagues || []).join('\n');
   f.agenda_source.value = s.agenda_source || 'off';
   f.ics_path.value = s.ics_path || '';
-  f.obsidian_path.value = s.obsidian_path || '';
   MAIL_KEYS.forEach((k) => { if (f[k]) f[k].value = s[k] ?? ''; });
   if (f.mig_auto_import) f.mig_auto_import.checked = !!s.mig_auto_import;
   S.svcDraft = JSON.parse(JSON.stringify(s.services || []));
@@ -1609,7 +1596,6 @@ function renderNav() {
   if (modOn('heures')) h += link('#/heures', 'clock', 'Heures');
   if (modOn('taches')) h += link('#/taches', 'kanban', 'Tâches', '<span class="tag" id="navTaskCount" hidden></span>');
   if (modOn('migrations')) h += link('#/migrations', 'template', 'Migrations hors siège');
-  h += link('#/notes', 'edit', 'Notes');
   if (modOn('projets')) {
     const open = navOpen();
     const list = S.projects.filter((p) => p.status !== 'done');
@@ -1661,7 +1647,6 @@ function render() {
   if (S.page === 'taches') renderTasks();
   if (S.page === 'projets') renderProjects();
   if (S.page === 'avancement') renderAv();
-  if (S.page === 'notes') renderNotes();
   if (S.page === 'migrations') renderMigs();
   if (S.page === 'projets' && S.projectId) applySplit();
 }
@@ -2050,16 +2035,11 @@ function bindAv() {
     const me = ev.target.closest('[data-mig-edit]');
     if (me) return openMigForm((S.migs || []).find((x) => String(x.id) === me.dataset.migEdit));
     if (ev.target.closest('[data-agenda-refresh]')) return loadAgenda({ force: true });
-    if (ev.target.closest('[data-obs-export]')) return obsExport(ev.target.closest('[data-obs-export]'));
-    if (ev.target.closest('#obsExport')) return obsExport(ev.target.closest('#obsExport'), $('#obsRes'));
     if (ev.target.closest('#agendaTest')) return agendaTest(ev.target.closest('#agendaTest'));
-    if (ev.target.closest('#openSearch')) return openSearch();
     if (ev.target.closest('#avCopyDown')) {
       const down = [...new Set(avFiltered().map((i) => i.pc).filter((h) => h && ['down', 'dns'].includes(S.ping[h]?.state)))];
       return down.length ? copyText(down.join('\n'), `${down.length} PC copiés`) : toast('Aucun PC éteint à copier (lance d\'abord la vérification)', 'ok');
     }
-    const na = ev.target.closest('[data-note-act]');
-    if (na) return noteAct(na);
     const pb = ev.target.closest('[data-ping-btn]');
     if (pb) {
       if (pb.dataset.pingScope === 'home' && S.rdv?.configured) return checkPCs([...S.rdv.items_today, ...S.rdv.items_next]);
@@ -2321,7 +2301,7 @@ document.addEventListener('input', (ev) => {
 async function migAgendaCheck() {
   const s = S.settings || {};
   const box = $('#migAgenda');
-  if (!box || !s.agenda_source || s.agenda_source === 'off' || !(s.mig_siege_path || '').trim()) return;
+  if (!box || !s.agenda_source || s.agenda_source === 'off' || !s.mig_siege_ok) return;
   S.migAgendaAt = Date.now();
   try {
     let r = await api('migs/agenda');
@@ -2529,74 +2509,6 @@ function openMigRdv(m) {
   });
 }
 
-/* ================================================================ Notes rapides */
-async function loadNotes() {
-  try { S.notes = await api('notes'); } catch (e) { fail(e); }
-  if (S.page === 'notes') renderNotes();
-}
-function renderNotes() {
-  const el = $('#noteList');
-  if (!el) return;
-  const list = S.notes || [];
-  el.innerHTML = list.length ? list.map((n) => `<div class="note-row${n.done ? ' done' : ''}" data-note="${n.id}">
-      <button type="button" class="note-check" data-note-act="toggle" aria-label="Fait">${n.done ? ic('check') : ''}</button>
-      <span class="note-text pre">${esc(n.text)}</span>
-      <span class="note-btns"><button type="button" class="btn ghost small" data-note-act="task">${ic('plus')}Tâche</button>
-      <button type="button" class="btn ghost small" data-note-act="del">${ic('trash')}</button></span></div>`).join('')
-    : '<div class="empty-mini">Aucune note. Tape-en une ci-dessus.</div>';
-}
-async function noteAct(btn) {
-  const id = btn.closest('[data-note]').dataset.note;
-  const n = (S.notes || []).find((x) => String(x.id) === id);
-  if (!n) return;
-  try {
-    const act = btn.dataset.noteAct;
-    if (act === 'toggle') await api(`notes/${id}`, { method: 'PUT', body: { done: !n.done } });
-    if (act === 'del') { if (!armed(btn, 'Confirmer ?')) return; await api(`notes/${id}`, { method: 'DELETE' }); }
-    if (act === 'task') {
-      await api('tasks', { method: 'POST', body: { title: n.text.split('\n')[0].slice(0, 300), description: n.text.includes('\n') ? n.text : '' } });
-      await api(`notes/${id}`, { method: 'PUT', body: { done: true } });
-      toast('Tâche créée', 'ok'); await refresh();
-    }
-    await loadNotes();
-  } catch (e) { fail(e); }
-}
-
-/* ================================================================ Recherche globale */
-function openSearch() {
-  openModal(`<div class="modal-head"><h2>Rechercher</h2></div>
-    <div class="search-box"><input id="gsInput" type="search" placeholder="Tâche, projet, journal, note, poste, personne…" autocomplete="off"></div>
-    <div id="gsRes" class="gs-res"><div class="empty-mini">Tape au moins 2 lettres.</div></div>`);
-  const inp = $('#gsInput'); inp.focus();
-  let timer, seq = 0, hits = [], cur = 0;
-  const ICON = { task: 'kanban', project: 'folder', log: 'edit', note: 'edit', rdv: 'chart', mig: 'template' };
-  const draw = () => {
-    $('#gsRes').innerHTML = hits.length ? hits.map((x, k) => `<button type="button" class="gs-item${k === cur ? ' cur' : ''}" data-gs="${k}">${ic(ICON[x.type] || 'search')}<span><b>${esc(x.title)}</b><span class="muted small">${esc(x.sub)}</span></span></button>`).join('')
-      : `<div class="empty-mini">${inp.value.trim().length < 2 ? 'Tape au moins 2 lettres.' : 'Aucun résultat.'}</div>`;
-  };
-  const go = (x) => {
-    closeModal();
-    if (x.type === 'task') { const t = S.tasks.find((y) => y.id === x.id); location.hash = '#/taches'; if (t) setTimeout(() => openTaskForm(t), 150); }
-    else if (x.type === 'project' || x.type === 'log') location.hash = `#/projets/${x.id}`;
-    else if (x.type === 'rdv') location.hash = `#/projets/${x.id}/avancement`;
-    else if (x.type === 'mig') { location.hash = '#/migrations'; setTimeout(() => { const m = (S.migs || []).find((y) => y.id === x.id); if (m) openMigForm(m); }, 400); }
-    else location.hash = '#/notes';
-  };
-  inp.addEventListener('input', () => {
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const q = inp.value.trim(), my = ++seq;
-      if (q.length < 2) { hits = []; return draw(); }
-      try { const r = await api(`search?q=${encodeURIComponent(q)}`); if (my === seq) { hits = r; cur = 0; draw(); } } catch (e) { /* ignore */ }
-    }, 200);
-  });
-  inp.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) { cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; draw(); $('.gs-item.cur')?.scrollIntoView({ block: 'nearest' }); } }
-    if (e.key === 'Enter' && hits[cur]) { e.preventDefault(); go(hits[cur]); }
-  });
-  $('#gsRes').addEventListener('click', (e) => { const b = e.target.closest('[data-gs]'); if (b) go(hits[Number(b.dataset.gs)]); });
-}
-
 /* ================================================================ Liste de PC collée */
 function openPcList() {
   openModal(`<div class="modal-head"><h2>Vérifier une liste de PC</h2></div>
@@ -2696,7 +2608,6 @@ async function route() {
   render();
   if (S.page === 'accueil') { loadRdv(); loadAgenda(); }
   if (S.page === 'avancement') loadAv();
-  if (S.page === 'notes') loadNotes();
   if (S.page === 'migrations') loadMigs();
   window.scrollTo(0, 0);
 }
@@ -2779,7 +2690,7 @@ function bind() {
 
   // Ajouts rapides (kanban et page projet) + journal
   document.addEventListener('submit', async (ev) => {
-    const qa = ev.target.id === 'noteForm' ? null : ev.target.closest('.quick-add');
+    const qa = ev.target.closest('.quick-add');
     if (qa) {
       ev.preventDefault();
       const title = qa.title.value.trim();
@@ -2813,20 +2724,11 @@ function bind() {
       $('#modalBox form')?.requestSubmit();
       return;
     }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); if (modalOpen) closeModal(); return openSearch(); }
     const typing = ev.target.closest('input, textarea, select, [contenteditable]');
-    if (!modalOpen && !typing && ev.key === '/') { ev.preventDefault(); return openSearch(); }
     if (!modalOpen && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'n' && modOn('taches')) {
       ev.preventDefault();
       openTaskForm();
     }
-  });
-
-  $('#noteForm').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const f = ev.target, text = f.text.value.trim();
-    if (!text) return;
-    try { await api('notes', { method: 'POST', body: { text } }); f.reset(); await loadNotes(); } catch (e) { fail(e); }
   });
 
   // Heures
@@ -2879,7 +2781,7 @@ function bind() {
         modules: readMods('#modPick'),
         colleagues: f.colleagues.value.split('\n'),
         services: S.svcDraft.filter((x) => x.name.trim()),
-        agenda_source: f.agenda_source.value, ics_path: f.ics_path.value, obsidian_path: f.obsidian_path.value,
+        agenda_source: f.agenda_source.value, ics_path: f.ics_path.value,
         ...Object.fromEntries(MAIL_KEYS.map((k) => [k, f[k].value])), mig_auto_import: f.mig_auto_import.checked,
       } });
       S.agendaAt = 0;

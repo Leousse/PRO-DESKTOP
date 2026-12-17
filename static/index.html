@@ -15,7 +15,6 @@
 
     <div class="sidebar-foot">
       <a class="mini-timer" id="miniTimer" href="#/heures" hidden></a>
-      <button type="button" class="nav-link nav-search" id="openSearch"><i data-icon="search"></i><span>Rechercher</span><kbd>Ctrl K</kbd></button>
       <a class="nav-link" href="#/parametres" data-page="parametres" data-icon="sliders">Paramètres <span class="tag new" id="navUpdate" hidden>maj</span></a>
       <button class="theme-toggle" id="themeToggle" type="button" aria-label="Basculer entre thème clair et sombre">
         <span class="tt-knob"></span>
@@ -62,15 +61,6 @@
       <div class="mig-sum" id="migSum"></div>
       <div class="filters" id="migFilters"></div>
       <div class="card mig-card"><div class="mig-scroll" id="migTable"></div></div>
-    </section>
-
-    <!-- ================================================= NOTES -->
-    <section class="page" id="page-notes">
-      <header class="page-head"><div><h1>Notes</h1><p class="sub">Pour noter vite un numéro, un nom de poste, un truc à ne pas oublier. Transforme une note en tâche en un clic.</p></div><div class="actions"><button type="button" class="btn ghost" data-obs-export>Exporter vers Obsidian</button></div></header>
-      <div class="card">
-        <form id="noteForm" class="quick-add"><input name="text" placeholder="+ Nouvelle note (Entrée pour ajouter)" autocomplete="off" maxlength="2000"></form>
-        <div id="noteList" class="note-list"></div>
-      </div>
     </section>
 
     <!-- ================================================= HEURES -->
@@ -207,17 +197,13 @@
         <div id="tplList" class="tpl-list"></div>
         </div>
         <div class="card form-card set-panel" data-tab="agenda" hidden>
-          <h3>Agenda et notes</h3>
+          <h3>Agenda</h3>
         <h4>Agenda (rendez-vous sur l'accueil)</h4>
         <p class="hint">Affiche tes rendez-vous sur l'accueil (lecture seule, rien n'est modifié dans Outlook). Sert aussi à détecter les migrations hors siège (onglet Migrations).</p>
         <div class="f-row"><label>Source de l'agenda
           <select name="agenda_source"><option value="off">Désactivé</option><option value="outlook">Outlook classique installé sur ce PC</option><option value="ics">Fichier .ics exporté</option></select></label>
           <label>Chemin du fichier .ics (si choisi)<input name="ics_path" placeholder="C:\Users\moi\Documents\calendrier.ics" autocomplete="off"></label></div>
         <div class="f-row one"><button type="button" class="btn ghost" id="agendaTest">Tester l'agenda</button><span class="muted small" id="agendaTestRes"></span></div>
-        <h4>Export vers Obsidian</h4>
-        <p class="hint">Exporte tes notes, ton journal et tes journées en fichiers Markdown dans ton coffre Obsidian.</p>
-        <div class="f-row one"><label>Dossier de ton coffre Obsidian<input name="obsidian_path" placeholder="C:\Users\moi\Documents\MonCoffre" autocomplete="off"></label></div>
-        <div class="f-row one"><button type="button" class="btn ghost" id="obsExport">Exporter vers Obsidian maintenant</button><span class="muted small" id="obsRes"></span></div>
         </div>
         <div class="card form-card set-panel" data-tab="migrations" hidden>
           <h3>Migrations hors siège</h3>
@@ -235,7 +221,7 @@
         <div class="f-row"><label>Durée du rendez-vous (min)<input type="number" name="rdv_minutes" min="5" max="480" step="5"></label>
           <label>Lieu<input name="rdv_location" autocomplete="off" placeholder="Teams, bureau, au poste…"></label></div>
         <h4>Détection des migrations hors siège dans ton agenda</h4>
-        <p class="hint">Une seule règle : un rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés, <b>et dont la personne ne figure pas dans ton classeur siège (siegev2)</b>, est proposé comme migration hors siège (date et heure reprises). Peu importe qui a créé le rendez-vous. Nécessite l'agenda activé (onglet « Agenda et notes »). Le classeur est seulement lu (copie), jamais modifié, et peut rester ouvert.</p>
+        <p class="hint">Une seule règle : un rendez-vous de ton agenda Outlook dont l'objet contient un des mots-clés, <b>et dont la personne ne figure pas dans ton classeur siège (siegev2)</b>, est proposé comme migration hors siège (date et heure reprises). Peu importe qui a créé le rendez-vous. Nécessite l'agenda activé (onglet « Agenda »). Le classeur est seulement lu (copie), jamais modifié, et peut rester ouvert. <b>Laisse vide</b> pour utiliser le fichier déjà relié à ton projet Avancement.</p>
         <div class="f-row"><label>Chemin du classeur siège (.xlsx / .xlsm)<input name="mig_siege_path" autocomplete="off" placeholder="W:\Dossier\siegev2.xlsm"></label>
           <label>Feuille (vide = toutes)<input name="mig_siege_sheet" autocomplete="off"></label></div>
         <div class="f-row one"><label>Mots-clés de l'objet (un par ligne)<textarea name="mig_keywords" rows="3"></textarea></label></div>

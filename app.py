@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.18.2"
+VERSION = "0.19.0"
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 CONFIG_FILE = BASE / "config.json"
@@ -73,7 +73,6 @@ RESTART = False
 
 # =========================================================================== base de donnees
 MIG_AGENDA_DEFAULTS = {
-    "mig_organizers": "",     # personnes dont les rendez-vous sont des migrations hors siege (nom ou mail, un par ligne)
     "mig_keywords": "migration\nwindows 11\nw11\nwin 11\nwin11",
     "mig_auto_import": "0",
     "mig_siege_path": "",     # classeur des migrations SIEGE (siegev2) : une personne qui y figure n'est pas « hors siege »
@@ -105,7 +104,6 @@ DEFAULT_SETTINGS = {
     "services": "[]",
     "agenda_source": "off",   # off | outlook | ics
     "ics_path": "",
-    "obsidian_path": "",
     "task_templates": "[]",
     "modules": json.dumps({k: True for k in ("heures", "taches", "projets", "avancement", "migrations")}),
     "setup_done": "0",
@@ -313,17 +311,16 @@ def public_settings(con):
         "services": json.loads(get_setting(con, "services") or "[]"),
         "agenda_source": get_setting(con, "agenda_source") or "off",
         "ics_path": get_setting(con, "ics_path") or "",
-        "obsidian_path": get_setting(con, "obsidian_path") or "",
         "task_templates": json.loads(get_setting(con, "task_templates") or "[]"),
         "modules": {**{k: True for k in MODULES}, **json.loads(get_setting(con, "modules") or "{}")},
         "setup_done": get_setting(con, "setup_done") == "1",
         "short_breaks_min": int(float(get_setting(con, "short_breaks_min") or 10)),
         **{k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in MAIL_DEFAULTS.items() if k != "rdv_minutes"},
         "rdv_minutes": int(float(get_setting(con, "rdv_minutes") or 60)),
-        "mig_organizers": get_setting(con, "mig_organizers") or "",
         "mig_keywords": get_setting(con, "mig_keywords") if get_setting(con, "mig_keywords") is not None else MIG_AGENDA_DEFAULTS["mig_keywords"],
         "mig_auto_import": get_setting(con, "mig_auto_import") == "1",
         "mig_siege_path": get_setting(con, "mig_siege_path") or "",
+        "mig_siege_ok": bool(_mig_settings(con)["mig_siege_path"]),
         "mig_siege_sheet": get_setting(con, "mig_siege_sheet") or "",
     }
 
@@ -543,8 +540,6 @@ def clean_settings(body):
         out["agenda_source"] = body["agenda_source"]
     if "ics_path" in body:
         out["ics_path"] = text(body["ics_path"], 500).strip().strip('"')
-    if "obsidian_path" in body:
-        out["obsidian_path"] = text(body["obsidian_path"], 500).strip().strip('"')
     if "services" in body:
         out["services"] = json.dumps(clean_services(body["services"]), ensure_ascii=False)
     if "mail_cc" in body:
@@ -556,8 +551,6 @@ def clean_settings(body):
                    ("tpl_rdv_body", 8000), ("rdv_location", 200)):
         if key in body:
             out[key] = text(body[key], n)
-    if "mig_organizers" in body:
-        out["mig_organizers"] = "\n".join(x.strip() for x in text(body["mig_organizers"], 3000).splitlines() if x.strip())[:3000]
     if "mig_keywords" in body:
         kws = [re.sub(r"[^\w .'-]", "", x).strip() for x in text(body["mig_keywords"], 1000).splitlines()]
         out["mig_keywords"] = "\n".join(x for x in kws if x)[:1000]
@@ -1430,14 +1423,18 @@ def mig_candidates(events, st, siege):
 
 
 def _mig_settings(con):
-    return {k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in {**MIG_AGENDA_DEFAULTS, "my_name": "", "agenda_source": "off", "ics_path": ""}.items()}
+    st = {k: (get_setting(con, k) if get_setting(con, k) is not None else v) for k, v in {**MIG_AGENDA_DEFAULTS, "my_name": "", "agenda_source": "off", "ics_path": ""}.items()}
+    if not (st["mig_siege_path"] or "").strip():   # un seul fichier a indiquer : a defaut, celui relie au projet Avancement
+        src = avancement_source(con)
+        st["mig_siege_path"] = src[0] if src else ""
+    return st
 
 
 def mig_scan():
     with tx() as con:  # pas de verrou pendant la lecture d'Outlook
         st = _mig_settings(con)
     if st["agenda_source"] == "off":
-        raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda et Obsidian ».")
+        raise ApiError(400, "L'agenda est désactivé : choisis Outlook ou un fichier .ics dans Paramètres, « Agenda ».")
     if not st["mig_siege_path"]:
         raise ApiError(400, "Indique d'abord ton classeur des migrations siège (Paramètres, onglet « Migrations »), pour que l'appli sache quelles personnes sont du siège.")
     ag = get_agenda(st["agenda_source"], st["ics_path"], -(date.today().weekday() + 7), 60, tuple(_lines(st["mig_keywords"])))
@@ -1629,87 +1626,6 @@ def mig_import(keys, ignore):
                 con.execute("UPDATE migs SET source = 'agenda', src_key = ? WHERE id = ?", (f["key"], cur.lastrowid))
                 added += 1
     return {"added": added, "ignored": len([f for f in new if f["key"] in ignore])}
-
-
-# --------------------------------------------------------------------------- export vers Obsidian
-def _safe_name(n):
-    n = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", str(n)).strip().strip(".")
-    return re.sub(r"\s+", " ", n)[:80] or "Sans nom"
-
-
-def _mins(a, b):
-    try:
-        (h1, m1), (h2, m2) = (map(int, a.split(":")), map(int, b.split(":")))
-        return (h2 * 60 + m2) - (h1 * 60 + m1)
-    except Exception:
-        return 0
-
-
-def export_obsidian(con):
-    root = (get_setting(con, "obsidian_path") or "").strip()
-    if not root or not Path(root).is_dir():
-        raise ApiError(400, "Dossier Obsidian introuvable. Indique le dossier de ton coffre dans Paramètres → Obsidian.")
-    base = Path(root) / "Bureau"
-    (base / "Quotidien").mkdir(parents=True, exist_ok=True)
-    (base / "Projets").mkdir(exist_ok=True)
-    head = "---\nbureau: auto\n---\n> Fichier généré par Bureau : il est réécrit à chaque export. Tes propres notes vont ailleurs dans ton coffre.\n\n"
-    written = 0
-
-    def put(path, content):
-        nonlocal written
-        path.write_text(head + content, encoding="utf-8", newline="\n")
-        written += 1
-
-    projects = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM projects")}
-    pname = lambda pid: f"Projet - {_safe_name(projects[pid])}" if pid in projects else None
-    notes = [dict(r) for r in con.execute("SELECT * FROM notes ORDER BY done, id DESC")]
-    put(base / "Notes rapides.md", "# Notes rapides\n\n" + ("\n".join(
-        f"- [{'x' if n['done'] else ' '}] " + n["text"].replace("\n", "\n  ") for n in notes) or "_Aucune note._") + "\n")
-
-    logs = [dict(r) for r in con.execute("SELECT * FROM project_log ORDER BY date DESC, id DESC")]
-    for pid, name in projects.items():
-        mine = [l for l in logs if l["project_id"] == pid]
-        pr = dict(con.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone())
-        body = f"# {name}\n\n" + (pr["description"].strip() + "\n\n" if pr["description"].strip() else "") + "## Journal de bord\n\n"
-        body += "\n".join(f"### {l['date']}\n{l['text']}\n" for l in mine) or "_Aucune entrée._\n"
-        tasks = [dict(r) for r in con.execute("SELECT title, status, due_date FROM tasks WHERE project_id = ? ORDER BY status = 'done', due_date", (pid,))]
-        if tasks:
-            body += "\n## Tâches\n\n" + "\n".join(
-                f"- [{'x' if t['status'] == 'done' else ' '}] {t['title']}" + (f" (échéance {t['due_date']})" if t["due_date"] and t["status"] != "done" else "") for t in tasks) + "\n"
-        put(base / "Projets" / f"{pname(pid)}.md", body)
-
-    days = {}
-    day = lambda d: days.setdefault(d, {"done": [], "due": [], "hours": [], "log": [], "notes": []})
-    for r in con.execute("SELECT title, done_at, due_date, status, project_id FROM tasks"):
-        if r["done_at"]:
-            day(r["done_at"][:10])["done"].append(r)
-        elif r["due_date"] and r["status"] != "done":
-            day(r["due_date"])["due"].append(r)
-    for r in con.execute("SELECT * FROM entries"):
-        day(r["date"])["hours"].append(dict(r))
-    for l in logs:
-        day(l["date"])["log"].append(l)
-    for n in notes:
-        day(n["created_at"][:10])["notes"].append(n)
-    for d, c in sorted(days.items()):
-        parts = [f"# {d}\n"]
-        if c["hours"]:
-            parts.append("## Heures\n" + "\n".join(
-                f"- {TYPES.get(e['type'], e['type'])}" + (f" {e['start_time']}–{e['end_time']}" if e["start_time"] and e["end_time"] else "") + (f" · {e['note']}" if e["note"] else "") for e in c["hours"]) + "\n")
-        if c["done"]:
-            parts.append("## Tâches terminées\n" + "\n".join(
-                f"- [x] {t['title']}" + (f" ([[{pname(t['project_id'])}]])" if pname(t["project_id"]) else "") for t in c["done"]) + "\n")
-        if c["due"]:
-            parts.append("## À faire ce jour\n" + "\n".join(
-                f"- [ ] {t['title']}" + (f" ([[{pname(t['project_id'])}]])" if pname(t["project_id"]) else "") for t in c["due"]) + "\n")
-        if c["log"]:
-            parts.append("## Journal de bord\n" + "\n".join(
-                f"- **[[{pname(l['project_id'])}]]** : {l['text']}".replace("\n", "\n  ") for l in c["log"] if pname(l["project_id"])) + "\n")
-        if c["notes"]:
-            parts.append("## Notes\n" + "\n".join(f"- {n['text']}".replace("\n", "\n  ") for n in c["notes"]) + "\n")
-        put(base / "Quotidien" / f"{d}.md", "\n".join(parts))
-    return {"folder": str(base), "files": written}
-
 
 
 # --------------------------------------------------------------------------- lecture Excel
@@ -2121,48 +2037,6 @@ def _block_table(box, rows, kmap, idx):
 
 def _like(q):
     return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-
-
-def global_search(con, q):
-    """Recherche dans tout : taches, projets, journaux, notes et RDV du fichier Avancement."""
-    q = q.strip()
-    out = []
-    if len(q) < 2:
-        return out
-    lk = _like(q)
-    for r in con.execute("SELECT id, title, status FROM tasks WHERE title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 15", (lk, lk)):
-        out.append({"type": "task", "id": r["id"], "title": r["title"], "sub": "Tâche · " + str(r["status"])})
-    for r in con.execute("SELECT id, name, description FROM projects WHERE name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' LIMIT 10", (lk, lk)):
-        out.append({"type": "project", "id": r["id"], "title": r["name"], "sub": "Projet"})
-    for r in con.execute("SELECT l.id, l.project_id, l.date, l.text, p.name FROM project_log l JOIN projects p ON p.id = l.project_id WHERE l.text LIKE ? ESCAPE '\\' ORDER BY l.date DESC LIMIT 10", (lk,)):
-        out.append({"type": "log", "id": r["project_id"], "title": r["text"][:90], "sub": f"Journal · {r['name']} · {r['date']}"})
-    for r in con.execute("SELECT id, text FROM notes WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 10", (lk,)):
-        out.append({"type": "note", "id": r["id"], "title": r["text"][:90], "sub": "Note"})
-    for r in con.execute("SELECT id, firstname, lastname, pc, mail FROM migs WHERE firstname LIKE ? ESCAPE '\\' OR lastname LIKE ? ESCAPE '\\' OR pc LIKE ? ESCAPE '\\' OR mail LIKE ? ESCAPE '\\' OR uid LIKE ? ESCAPE '\\' LIMIT 10", (lk, lk, lk, lk, lk)):
-        out.append({"type": "mig", "id": r["id"], "title": f"{r['firstname']} {r['lastname']}".strip() or r["pc"], "sub": f"Migration hors siège · {r['pc']}"})
-    ql = q.lower()
-    glob = global_rdv(con)
-    n = 0
-    for pr in con.execute("SELECT id, name, excel FROM projects").fetchall():
-        src = project_avancement_source(json.loads(pr["excel"]), glob)
-        if not src or n >= 15:
-            continue
-        try:
-            rdv = read_avancement(*src)["rdv"]
-        except Exception:
-            continue
-        for i in rdv:
-            if n >= 15:
-                break
-            if ql in f"{i.get('pc','')} {i.get('person','')} {i.get('service','')} {i.get('tech','')}".lower():
-                out.append({"type": "rdv", "id": pr["id"], "title": f"{i.get('pc') or '?'} · {i.get('person') or ''}".strip(" ·"),
-                            "sub": f"RDV · {i.get('date')} {i.get('time') or ''} · {pr['name']}"})
-                n += 1
-    return out
-
-
-
-HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
 
 
 def check_host(host):
@@ -2777,10 +2651,6 @@ class Handler(BaseHTTPRequestHandler):
                     src, ics = get_setting(con, "agenda_source") or "off", get_setting(con, "ics_path") or ""
                 return self._json(200, get_agenda(src, ics, back, fwd))
 
-            case ("POST", ["obsidian", "export"]):
-                with tx() as con:
-                    return self._json(200, export_obsidian(con))
-
             case ("GET", ["migs"]):
                 with tx() as con:
                     res = [row_to_mig(r) for r in con.execute("SELECT * FROM migs ORDER BY COALESCE(interv_date, '9999'), lastname, firstname")]
@@ -2878,43 +2748,6 @@ class Handler(BaseHTTPRequestHandler):
             case ("DELETE", ["migs", mid]):
                 with tx() as con:
                     con.execute("DELETE FROM migs WHERE id = ?", (to_id(mid),))
-                return self._json(200, {"ok": True})
-
-            case ("GET", ["search"]):
-                with tx() as con:
-                    res = global_search(con, arg("q") or "")
-                return self._json(200, res)
-
-            case ("GET", ["notes"]):
-                with tx() as con:
-                    res = [dict(r) for r in con.execute("SELECT * FROM notes ORDER BY done, id DESC")]
-                return self._json(200, res)
-
-            case ("POST", ["notes"]):
-                ntext = str(body.get("text") or "").strip()[:2000]
-                if not ntext:
-                    raise ApiError(400, "Note vide")
-                with tx() as con:
-                    cur = con.execute("INSERT INTO notes(text, created_at) VALUES(?, ?)", (ntext, now_iso()))
-                    res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (cur.lastrowid,)).fetchone())
-                return self._json(200, res)
-
-            case ("PUT", ["notes", nid]):
-                with tx() as con:
-                    old = con.execute("SELECT * FROM notes WHERE id = ?", (to_id(nid),)).fetchone()
-                    if not old:
-                        raise ApiError(404, "Note introuvable")
-                    ntext = str(body["text"]).strip()[:2000] if "text" in body else old["text"]
-                    if not ntext:
-                        raise ApiError(400, "Note vide")
-                    done = int(bool(body["done"])) if "done" in body else old["done"]
-                    con.execute("UPDATE notes SET text = ?, done = ? WHERE id = ?", (ntext, done, old["id"]))
-                    res = dict(con.execute("SELECT * FROM notes WHERE id = ?", (old["id"],)).fetchone())
-                return self._json(200, res)
-
-            case ("DELETE", ["notes", nid]):
-                with tx() as con:
-                    con.execute("DELETE FROM notes WHERE id = ?", (to_id(nid),))
                 return self._json(200, {"ok": True})
 
             case ("POST", ["ping"]):
